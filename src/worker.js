@@ -320,26 +320,13 @@ async function AUTH_START(request, env) {
 /* =========================================================
    COUNTRIES
 ========================================================= */
-
 async function COUNTRIES(env) {
-
-  const result = await env.DB.prepare(`
-    SELECT
-      id,
-      name,
-      code,
-      flag,
-      treasury,
-      population,
-      created_at
-    FROM countries
-    ORDER BY id ASC
-  `).all();
 
   return J({
     success: true,
-    countries:
-      result.results || []
+    test: "COUNTRIES_REACHED",
+    hasEnv: !!env,
+    hasDB: !!(env && env.DB)
   });
 }
 

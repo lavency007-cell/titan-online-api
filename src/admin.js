@@ -2,7 +2,7 @@ const HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, X-Admin-Token",
+    "Content-Type, Authorization, X-Admin-Token, X-Telegram-Id",
   "Access-Control-Allow-Methods":
     "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 };
@@ -17,16 +17,52 @@ function J(data, status = 200) {
   );
 }
 
-function randomString(length = 32) {
+async function BODY(request) {
+  try {
+    return await request.json();
+  } catch {
+    return {};
+  }
+}
+
+function getToken(request) {
+  const authorization =
+    request.headers.get("Authorization");
+
+  if (authorization) {
+    if (authorization.startsWith("Bearer ")) {
+      return authorization.slice(7).trim();
+    }
+
+    return authorization.trim();
+  }
+
+  return (
+    request.headers.get("X-Admin-Token") ||
+    ""
+  ).trim();
+}
+
+function getTelegramId(request) {
+  return (
+    request.headers.get("X-Telegram-Id") ||
+    ""
+  ).trim();
+}
+
+function randomString(length = 48) {
   const chars =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
   let result = "";
 
   for (let i = 0; i < length; i++) {
-    result += chars.charAt(
-      Math.floor(Math.random() * chars.length)
-    );
+    result +=
+      chars[
+        Math.floor(
+          Math.random() * chars.length
+        )
+      ];
   }
 
   return result;
@@ -38,69 +74,15 @@ function randomCode(length = 6) {
   let result = "";
 
   for (let i = 0; i < length; i++) {
-    result += chars.charAt(
-      Math.floor(Math.random() * chars.length)
-    );
+    result +=
+      chars[
+        Math.floor(
+          Math.random() * chars.length
+        )
+      ];
   }
 
   return result;
-}
-
-async function HASH(value) {
-  const data =
-    new TextEncoder().encode(String(value));
-
-  const hash =
-    await crypto.subtle.digest(
-      "SHA-256",
-      data
-    );
-
-  return Array.from(
-    new Uint8Array(hash)
-  )
-    .map(
-      b =>
-        b.toString(16).padStart(2, "0")
-    )
-    .join("");
-}
-
-async function BODY(request) {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
-}
-
-function getToken(request) {
-  const auth =
-    request.headers.get("Authorization");
-
-  if (auth) {
-    if (
-      auth.startsWith("Bearer ")
-    ) {
-      return auth.substring(7).trim();
-    }
-
-    return auth.trim();
-  }
-
-  return (
-    request.headers.get(
-      "X-Admin-Token"
-    ) || ""
-  ).trim();
-}
-
-function getTelegramId(request) {
-  return (
-    request.headers.get(
-      "X-Telegram-Id"
-    ) || ""
-  ).trim();
 }
 
 const PERMS = [
@@ -121,10 +103,7 @@ const OWNER_PERMISSIONS = [
   "MANAGE_SETTINGS"
 ];
 
-async function getAdmin(
-  env,
-  telegramId
-) {
+async function getAdmin(env, telegramId) {
   if (!env.AUTH_KV || !telegramId) {
     return null;
   }
@@ -148,19 +127,46 @@ async function getAdmin(
 async function saveAdmin(
   env,
   telegramId,
-  data
+  admin
 ) {
   await env.AUTH_KV.put(
     `admin:${telegramId}`,
-    JSON.stringify(data)
+    JSON.stringify(admin)
   );
 }
 
-async function GET_AUTH_CONTEXT(
+async function createAdminSession(
+  env,
+  telegramId,
+  role
+) {
+  const token =
+    randomString(48);
+
+  await env.AUTH_KV.put(
+    `admin_session:${token}`,
+    JSON.stringify({
+      telegram_id:
+        String(telegramId),
+      role:
+        String(role || "ADMIN"),
+      created_at:
+        new Date().toISOString()
+    }),
+    {
+      expirationTtl: 86400
+    }
+  );
+
+  return token;
+}
+
+async function getAuthContext(
   request,
   env
 ) {
-  const token = getToken(request);
+  const token =
+    getToken(request);
 
   if (!token) {
     return {
@@ -183,10 +189,11 @@ async function GET_AUTH_CONTEXT(
     };
   }
 
-  let data;
+  let sessionData;
 
   try {
-    data = JSON.parse(session);
+    sessionData =
+      JSON.parse(session);
   } catch {
     return {
       authenticated: false,
@@ -196,7 +203,9 @@ async function GET_AUTH_CONTEXT(
   }
 
   const telegramId =
-    String(data.telegram_id || "");
+    String(
+      sessionData.telegram_id || ""
+    );
 
   if (!telegramId) {
     return {
@@ -220,6 +229,14 @@ async function GET_AUTH_CONTEXT(
     };
   }
 
+  if (admin.active === false) {
+    return {
+      authenticated: false,
+      admin: null,
+      token
+    };
+  }
+
   return {
     authenticated: true,
     admin,
@@ -234,7 +251,7 @@ async function REQUIRE(
   permission = null
 ) {
   const context =
-    await GET_AUTH_CONTEXT(
+    await getAuthContext(
       request,
       env
     );
@@ -245,18 +262,17 @@ async function REQUIRE(
       response: J(
         {
           success: false,
-          error: "Admin authentication required"
+          error:
+            "Admin authentication required"
         },
         401
       )
     };
   }
 
-  const admin =
-    context.admin;
-
   if (
-    admin.role === "OWNER"
+    context.admin.role ===
+    "OWNER"
   ) {
     return {
       ok: true,
@@ -268,9 +284,9 @@ async function REQUIRE(
     permission &&
     !(
       Array.isArray(
-        admin.permissions
+        context.admin.permissions
       ) &&
-      admin.permissions.includes(
+      context.admin.permissions.includes(
         permission
       )
     )
@@ -280,7 +296,8 @@ async function REQUIRE(
       response: J(
         {
           success: false,
-          error: "Permission denied"
+          error:
+            "Permission denied"
         },
         403
       )
@@ -312,13 +329,23 @@ async function ADMIN_LOG(
 
     await env.DB.prepare(`
       INSERT INTO tw_admin_logs
-      (telegram_id, action, details)
+      (
+        telegram_id,
+        action,
+        details
+      )
       VALUES (?, ?, ?)
     `)
       .bind(
-        String(telegramId || ""),
-        String(action || ""),
-        JSON.stringify(details || {})
+        String(
+          telegramId || ""
+        ),
+        String(
+          action || ""
+        ),
+        JSON.stringify(
+          details || {}
+        )
       )
       .run();
   } catch {
@@ -329,14 +356,6 @@ async function AUTH(
   request,
   env
 ) {
-  if (
-    request.method === "OPTIONS"
-  ) {
-    return J({
-      success: true
-    });
-  }
-
   const body =
     await BODY(request);
 
@@ -357,7 +376,8 @@ async function AUTH(
       return J(
         {
           success: false,
-          error: "telegram_id required"
+          error:
+            "telegram_id required"
         },
         400
       );
@@ -373,9 +393,21 @@ async function AUTH(
       return J(
         {
           success: false,
-          error: "Admin not found"
+          error:
+            "Admin not found"
         },
         404
+      );
+    }
+
+    if (admin.active === false) {
+      return J(
+        {
+          success: false,
+          error:
+            "Admin account disabled"
+        },
+        403
       );
     }
 
@@ -385,8 +417,10 @@ async function AUTH(
     await env.AUTH_KV.put(
       `admin_challenge:${challenge}`,
       JSON.stringify({
-        telegram_id: telegramId,
-        created_at: Date.now()
+        telegram_id:
+          telegramId,
+        created_at:
+          Date.now()
       }),
       {
         expirationTtl: 300
@@ -396,9 +430,8 @@ async function AUTH(
     return J({
       success: true,
       challenge,
-      telegram_id: telegramId,
-      message:
-        "Challenge created"
+      telegram_id:
+        telegramId
     });
   }
 
@@ -424,33 +457,35 @@ async function AUTH(
       );
     }
 
-    const challengeData =
+    const rawChallenge =
       await env.AUTH_KV.get(
         `admin_challenge:${challenge}`
       );
 
-    if (!challengeData) {
+    if (!rawChallenge) {
       return J(
         {
           success: false,
-          error: "Challenge expired"
+          error:
+            "Challenge expired"
         },
         400
       );
     }
 
-    let parsed;
+    let challengeData;
 
     try {
-      parsed =
+      challengeData =
         JSON.parse(
-          challengeData
+          rawChallenge
         );
     } catch {
       return J(
         {
           success: false,
-          error: "Invalid challenge"
+          error:
+            "Invalid challenge"
         },
         400
       );
@@ -458,7 +493,8 @@ async function AUTH(
 
     const telegramId =
       String(
-        parsed.telegram_id || ""
+        challengeData.telegram_id ||
+        ""
       );
 
     const admin =
@@ -471,44 +507,50 @@ async function AUTH(
       return J(
         {
           success: false,
-          error: "Admin not found"
+          error:
+            "Admin not found"
         },
         404
       );
     }
 
-    const expectedCode =
+    if (admin.active === false) {
+      return J(
+        {
+          success: false,
+          error:
+            "Admin account disabled"
+        },
+        403
+      );
+    }
+
+    const loginCode =
       String(
-        admin.login_code || ""
+        admin.login_code ||
+        ""
       );
 
     if (
-      !expectedCode ||
-      code !== expectedCode
+      !loginCode ||
+      code !== loginCode
     ) {
       return J(
         {
           success: false,
-          error: "Invalid code"
+          error:
+            "Invalid code"
         },
         401
       );
     }
 
     const token =
-      randomString(48);
-
-    await env.AUTH_KV.put(
-      `admin_session:${token}`,
-      JSON.stringify({
-        telegram_id: telegramId,
-        role: admin.role,
-        created_at: Date.now()
-      }),
-      {
-        expirationTtl: 86400
-      }
-    );
+      await createAdminSession(
+        env,
+        telegramId,
+        admin.role
+      );
 
     await env.AUTH_KV.delete(
       `admin_challenge:${challenge}`
@@ -517,15 +559,15 @@ async function AUTH(
     await ADMIN_LOG(
       env,
       telegramId,
-      "LOGIN",
-      {}
+      "LOGIN"
     );
 
     return J({
       success: true,
       token,
       admin: {
-        telegram_id: telegramId,
+        telegram_id:
+          telegramId,
         username:
           admin.username || "",
         role:
@@ -539,7 +581,8 @@ async function AUTH(
   return J(
     {
       success: false,
-      error: "Unknown auth action"
+      error:
+        "Unknown auth action"
     },
     400
   );
@@ -560,7 +603,6 @@ async function SETUP_OWNER(
     ).trim();
 
   if (
-    !setupKey ||
     !env.ADMIN_SETUP_KEY ||
     setupKey !==
       String(env.ADMIN_SETUP_KEY)
@@ -568,7 +610,8 @@ async function SETUP_OWNER(
     return J(
       {
         success: false,
-        error: "Invalid setup key"
+        error:
+          "Invalid setup key"
       },
       403
     );
@@ -585,7 +628,8 @@ async function SETUP_OWNER(
     return J(
       {
         success: false,
-        error: "telegram_id required"
+        error:
+          "telegram_id required"
       },
       400
     );
@@ -605,12 +649,14 @@ async function SETUP_OWNER(
     );
 
   const admin = {
-    telegram_id: telegramId,
+    telegram_id:
+      telegramId,
     username,
     role: "OWNER",
     permissions:
       OWNER_PERMISSIONS,
-    login_code: loginCode,
+    login_code:
+      loginCode,
     active: true,
     created_at:
       new Date().toISOString()
@@ -625,8 +671,7 @@ async function SETUP_OWNER(
   await ADMIN_LOG(
     env,
     telegramId,
-    "SETUP_OWNER",
-    {}
+    "SETUP_OWNER"
   );
 
   return J({
@@ -634,13 +679,15 @@ async function SETUP_OWNER(
     message:
       "Owner created successfully",
     admin: {
-      telegram_id: telegramId,
+      telegram_id:
+        telegramId,
       username,
       role: "OWNER",
       permissions:
         OWNER_PERMISSIONS
     },
-    login_code: loginCode
+    login_code:
+      loginCode
   });
 }
 
@@ -662,7 +709,8 @@ async function TELEGRAM_START(
     return J(
       {
         success: false,
-        error: "telegram_id required"
+        error:
+          "telegram_id required"
       },
       400
     );
@@ -685,14 +733,27 @@ async function TELEGRAM_START(
     );
   }
 
+  if (admin.active === false) {
+    return J(
+      {
+        success: false,
+        error:
+          "Admin account disabled"
+      },
+      403
+    );
+  }
+
   const challenge =
     randomCode(6);
 
   await env.AUTH_KV.put(
     `admin_challenge:${challenge}`,
     JSON.stringify({
-      telegram_id: telegramId,
-      created_at: Date.now()
+      telegram_id:
+        telegramId,
+      created_at:
+        Date.now()
     }),
     {
       expirationTtl: 300
@@ -702,7 +763,8 @@ async function TELEGRAM_START(
   return J({
     success: true,
     challenge,
-    telegram_id: telegramId,
+    telegram_id:
+      telegramId,
     role:
       admin.role || "ADMIN"
   });
@@ -719,7 +781,8 @@ async function TELEGRAM_STATUS(
     return J(
       {
         success: false,
-        error: "Telegram ID required"
+        error:
+          "Telegram ID required"
       },
       400
     );
@@ -733,7 +796,8 @@ async function TELEGRAM_STATUS(
 
   return J({
     success: true,
-    is_admin: !!admin,
+    is_admin:
+      !!admin,
     admin: admin
       ? {
           telegram_id:
@@ -756,7 +820,9 @@ async function TG(
   method,
   payload
 ) {
-  if (!env.TELEGRAM_BOT_TOKEN) {
+  if (
+    !env.TELEGRAM_BOT_TOKEN
+  ) {
     return {
       ok: false,
       error:
@@ -783,7 +849,8 @@ async function TG(
   } catch {
     return {
       ok: false,
-      error: "Invalid Telegram response"
+      error:
+        "Invalid Telegram response"
     };
   }
 }
@@ -793,7 +860,8 @@ async function WEBHOOK(
   env
 ) {
   if (
-    request.method !== "POST"
+    request.method !==
+    "POST"
   ) {
     return J({
       success: true,
@@ -814,12 +882,9 @@ async function WEBHOOK(
     });
   }
 
-  const from =
-    message.from;
-
   const telegramId =
     String(
-      from?.id || ""
+      message?.from?.id || ""
     );
 
   if (!telegramId) {
@@ -860,14 +925,26 @@ async function WEBHOOK(
       });
     }
 
-    const code =
-      String(
-        admin.login_code ||
-        randomCode(6)
+    if (admin.active === false) {
+      await TG(
+        env,
+        "sendMessage",
+        {
+          chat_id:
+            message.chat.id,
+          text:
+            "حساب ادمین شما غیرفعال است."
+        }
       );
 
+      return J({
+        success: true
+      });
+    }
+
     if (!admin.login_code) {
-      admin.login_code = code;
+      admin.login_code =
+        randomCode(6);
 
       await saveAdmin(
         env,
@@ -883,7 +960,7 @@ async function WEBHOOK(
         chat_id:
           message.chat.id,
         text:
-          `Titan Online Admin\n\nLogin Code: ${code}\n\nRole: ${admin.role}`
+          `Titan Online Admin\n\nLogin Code: ${admin.login_code}\n\nRole: ${admin.role}`
       }
     );
 
@@ -892,9 +969,7 @@ async function WEBHOOK(
     });
   }
 
-  if (
-    text === "/status"
-  ) {
+  if (text === "/status") {
     const admin =
       await getAdmin(
         env,
@@ -908,7 +983,7 @@ async function WEBHOOK(
         chat_id:
           message.chat.id,
         text: admin
-          ? `Admin: YES\nRole: ${admin.role}`
+          ? `Admin: YES\nRole: ${admin.role}\nActive: ${admin.active !== false}`
           : "Admin: NO"
       }
     );
@@ -1028,16 +1103,6 @@ async function ADMIN_PLAYER(
     return auth.response;
   }
 
-  if (!playerId) {
-    return J(
-      {
-        success: false,
-        error: "Player ID required"
-      },
-      400
-    );
-  }
-
   const player =
     await env.DB.prepare(`
       SELECT *
@@ -1052,7 +1117,8 @@ async function ADMIN_PLAYER(
     return J(
       {
         success: false,
-        error: "Player not found"
+        error:
+          "Player not found"
       },
       404
     );
@@ -1089,7 +1155,7 @@ async function ADMIN_PLAYER(
   }
 
   try {
-    const inv =
+    const result =
       await env.DB.prepare(`
         SELECT
           i.*,
@@ -1105,7 +1171,7 @@ async function ADMIN_PLAYER(
         .all();
 
     inventory =
-      inv.results || [];
+      result.results || [];
   } catch {
   }
 
@@ -1138,9 +1204,7 @@ async function ADMIN_PLAYER_MONEY(
     await BODY(request);
 
   const amount =
-    Number(
-      body.amount
-    );
+    Number(body.amount);
 
   if (
     !Number.isFinite(amount) ||
@@ -1149,7 +1213,8 @@ async function ADMIN_PLAYER_MONEY(
     return J(
       {
         success: false,
-        error: "Invalid amount"
+        error:
+          "Invalid amount"
       },
       400
     );
@@ -1157,7 +1222,9 @@ async function ADMIN_PLAYER_MONEY(
 
   const player =
     await env.DB.prepare(`
-      SELECT id, username
+      SELECT
+        id,
+        username
       FROM players
       WHERE id = ?
       LIMIT 1
@@ -1169,7 +1236,8 @@ async function ADMIN_PLAYER_MONEY(
     return J(
       {
         success: false,
-        error: "Player not found"
+        error:
+          "Player not found"
       },
       404
     );
@@ -1197,15 +1265,17 @@ async function ADMIN_PLAYER_MONEY(
   if (!wallet) {
     await env.DB.prepare(`
       INSERT INTO player_wallets
-      (player_id, money, gold, diamonds)
+      (
+        player_id,
+        money,
+        gold,
+        diamonds
+      )
       VALUES (?, ?, 0, 0)
     `)
       .bind(
         playerId,
-        Math.max(
-          0,
-          Math.trunc(amount)
-        )
+        Math.trunc(amount)
       )
       .run();
   } else {
@@ -1232,8 +1302,7 @@ async function ADMIN_PLAYER_MONEY(
 
   await ADMIN_LOG(
     env,
-    auth.context.admin
-      .telegram_id,
+    auth.context.admin.telegram_id,
     "PLAYER_MONEY",
     {
       player_id:
@@ -1259,7 +1328,6 @@ async function ADMIN_PLAYER_MONEY(
     wallet: updated
   });
 }
-
 async function ADMIN_LIST(
   request,
   env
@@ -1285,7 +1353,7 @@ async function ADMIN_LIST(
     const key of list.keys || []
   ) {
     const telegramId =
-      key.name.substring(
+      key.name.slice(
         "admin:".length
       );
 
@@ -1326,248 +1394,35 @@ async function ADMIN_CREATE(
   const auth =
     await REQUIRE(
       request,
- 
-async function HASH(value) {
-  const data =
-    new TextEncoder().encode(
-      String(value)
-    );
-
-  const hash =
-    await crypto.subtle.digest(
-      "SHA-256",
-      data
-    );
-
-  return Array.from(
-    new Uint8Array(hash)
-  )
-    .map(
-      x =>
-        x.toString(16).padStart(2, "0")
-    )
-    .join("");
-}
-
-async function PARSE(request) {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
-}
-
-async function TG(
-  env,
-  method,
-  data = {}
-) {
-  if (!env.TELEGRAM_BOT_TOKEN) {
-    throw new Error(
-      "TELEGRAM_BOT_TOKEN is not configured"
-    );
-  }
-
-  const response =
-    await fetch(
-      `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
-      {
-        method: "POST",
-        headers: {
-          "content-type":
-            "application/json"
-        },
-        body: JSON.stringify(data)
-      }
-    );
-
-  return await response.json();
-}
-
-function OWNER(context) {
-  return context?.role === "OWNER";
-}
-
-function HAS(
-  context,
-  permission
-) {
-  if (!context) {
-    return false;
-  }
-
-  if (context.role === "OWNER") {
-    return true;
-  }
-
-  return (
-    Array.isArray(
-      context.permissions
-    ) &&
-    context.permissions.includes(
-      permission
-    )
-  );
-}
-
-async function AUDIT(
-  db,
-  context,
-  action,
-  targetType = "",
-  targetId = "",
-  details = {}
-) {
-  try {
-    await db.prepare(`
-      CREATE TABLE IF NOT EXISTS tw_admin_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        telegram_id TEXT,
-        role TEXT,
-        action TEXT,
-        target_type TEXT,
-        target_id TEXT,
-        details TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      )
-    `).run();
-
-    await db.prepare(`
-      INSERT INTO tw_admin_logs
-      (
-        telegram_id,
-        role,
-        action,
-        target_type,
-        target_id,
-        details
-      )
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(
-      context?.telegram_id || "",
-      context?.role || "",
-      action,
-      targetType,
-      String(targetId || ""),
-      JSON.stringify(details)
-    ).run();
-
-  } catch (e) {
-    console.error(
-      "AUDIT_ERROR",
-      e
-    );
-  }
-}
-
-async function GET_AUTH_CONTEXT(
-  request,
-  env
-) {
-  const auth =
-    request.headers.get(
-      "Authorization"
-    ) || "";
-
-  let token = "";
-
-  if (
-    auth
-      .toLowerCase()
-      .startsWith("bearer ")
-  ) {
-    token =
-      auth
-        .slice(7)
-        .trim();
-  }
-
-  const url =
-    new URL(request.url);
-
-  if (!token) {
-    token =
-      url.searchParams.get(
-        "token"
-      ) || "";
-  }
-
-  if (!token) {
-    return null;
-  }
-
-  if (!env.AUTH_KV) {
-    return null;
-  }
-
-  return await env.AUTH_KV.get(
-    `admin_session:${token}`,
-    "json"
-  );
-}
-
-async function REQUIRE(
-  request,
-  env,
-  permission = null
-) {
-  const context =
-    await GET_AUTH_CONTEXT(
-      request,
       env
     );
 
-  if (!context) {
-    return {
-      error: J(
-        {
-          success: false,
-          error:
-            "احراز هویت لازم است"
-        },
-        401
-      )
-    };
+  if (!auth.ok) {
+    return auth.response;
   }
 
   if (
-    permission &&
-    !HAS(
-      context,
-      permission
-    )
+    auth.context.admin.role !==
+    "OWNER"
   ) {
-    return {
-      error: J(
-        {
-          success: false,
-          error:
-            "دسترسی کافی نیست"
-        },
-        403
-      )
-    };
+    return J(
+      {
+        success: false,
+        error:
+          "Only OWNER can create admins"
+      },
+      403
+    );
   }
 
-  return {
-    context
-  };
-}
-
-/* =========================================================
-   AUTH
-========================================================= */
-
-async function AUTH(
-  request,
-  env
-) {
-  const data =
-    await PARSE(request);
+  const body =
+    await BODY(request);
 
   const telegramId =
     String(
-      data.telegram_id || ""
+      body.telegram_id ||
+      body.telegramId ||
+      ""
     ).trim();
 
   if (!telegramId) {
@@ -1575,896 +1430,94 @@ async function AUTH(
       {
         success: false,
         error:
-          "telegram_id is required"
+          "telegram_id required"
       },
       400
     );
   }
 
-  if (!env.AUTH_KV) {
+  const existing =
+    await getAdmin(
+      env,
+      telegramId
+    );
+
+  if (existing) {
     return J(
       {
         success: false,
         error:
-          "AUTH_KV is not configured"
+          "Admin already exists"
       },
-      500
+      409
     );
   }
 
-  const challenge =
-    CHALLENGE();
+  const permissions =
+    Array.isArray(
+      body.permissions
+    )
+      ? body.permissions.filter(
+          permission =>
+            PERMS.includes(
+              permission
+            )
+        )
+      : [];
 
-  await env.AUTH_KV.put(
-    `admin_challenge:${challenge}`,
-    JSON.stringify({
+  const admin = {
+    telegram_id:
+      telegramId,
+    username:
+      String(
+        body.username ||
+        telegramId
+      ),
+    role: "ADMIN",
+    permissions,
+    login_code:
+      String(
+        body.login_code ||
+        body.code ||
+        randomCode(6)
+      ),
+    active: true,
+    created_at:
+      new Date().toISOString()
+  };
+
+  await saveAdmin(
+    env,
+    telegramId,
+    admin
+  );
+
+  await ADMIN_LOG(
+    env,
+    auth.context.admin.telegram_id,
+    "ADMIN_CREATE",
+    {
+      telegram_id:
+        telegramId
+    }
+  );
+
+  return J({
+    success: true,
+    admin: {
       telegram_id:
         telegramId,
-      created_at:
-        Date.now()
-    }),
-    {
-      expirationTtl: 600
-    }
-  );
-
-  return J({
-    success: true,
-    challenge,
-    expires_in: 600
+      username:
+        admin.username,
+      role:
+        admin.role,
+      permissions:
+        admin.permissions
+    },
+    login_code:
+      admin.login_code
   });
 }
-
-/* =========================================================
-   OWNER SETUP
-========================================================= */
-
-async function SETUP_OWNER(
-  request,
-  env
-) {
-  const data =
-    await PARSE(request);
-
-  const setupKey =
-    String(
-      data.setup_key || ""
-    );
-
-  if (
-    !env.ADMIN_SETUP_KEY ||
-    setupKey !==
-      env.ADMIN_SETUP_KEY
-  ) {
-    return J(
-      {
-        success: false,
-        error:
-          "invalid setup key"
-      },
-      403
-    );
-  }
-
-  const telegramId =
-    String(
-      data.telegram_id || ""
-    ).trim();
-
-  if (!telegramId) {
-    return J(
-      {
-        success: false,
-        error:
-          "telegram_id is required"
-      },
-      400
-    );
-  }
-
-  if (!env.AUTH_KV) {
-    return J(
-      {
-        success: false,
-        error:
-          "AUTH_KV is not configured"
-      },
-      500
-    );
-  }
-
-  const permissions =
-    [...PERMS];
-
-  const admin = {
-    telegram_id:
-      telegramId,
-    role: "OWNER",
-    permissions,
-    active: true,
-    created_at: NOW()
-  };
-
-  await env.AUTH_KV.put(
-    `admin:${telegramId}`,
-    JSON.stringify(admin)
-  );
-
-  return J({
-    success: true,
-    message:
-      "OWNER configured",
-    admin
-  });
-}
-
-/* =========================================================
-   TELEGRAM START
-========================================================= */
-
-async function TELEGRAM_START(
-  request,
-  env
-) {
-  const data =
-    await PARSE(request);
-
-  const telegramId =
-    String(
-      data.telegram_id || ""
-    ).trim();
-
-  const challenge =
-    String(
-      data.challenge || ""
-    ).trim();
-
-  if (
-    !telegramId ||
-    !challenge
-  ) {
-    return J(
-      {
-        success: false,
-        error:
-          "telegram_id and challenge are required"
-      },
-      400
-    );
-  }
-
-  if (!env.AUTH_KV) {
-    return J(
-      {
-        success: false,
-        error:
-          "AUTH_KV is not configured"
-      },
-      500
-    );
-  }
-
-  const stored =
-    await env.AUTH_KV.get(
-      `admin_challenge:${challenge}`,
-      "json"
-    );
-
-  if (!stored) {
-    return J(
-      {
-        success: false,
-        error:
-          "challenge expired"
-      },
-      401
-    );
-  }
-
-  if (
-    String(
-      stored.telegram_id
-    ) !== telegramId
-  ) {
-    return J(
-      {
-        success: false,
-        error:
-          "invalid challenge"
-      },
-      403
-    );
-  }
-
-  const admin =
-    await env.AUTH_KV.get(
-      `admin:${telegramId}`,
-      "json"
-    );
-
-  if (
-    !admin ||
-    admin.active === false
-  ) {
-    return J(
-      {
-        success: false,
-        error:
-          "admin access denied"
-      },
-      403
-    );
-  }
-
-  const token =
-    TOKEN();
-
-  const session = {
-    token,
-    telegram_id:
-      telegramId,
-    role:
-      admin.role,
-    permissions:
-      admin.permissions || [],
-    created_at:
-      NOW()
-  };
-
-  await env.AUTH_KV.put(
-    `admin_session:${token}`,
-    JSON.stringify(session),
-    {
-      expirationTtl: 86400
-    }
-  );
-
-  await env.AUTH_KV.delete(
-    `admin_challenge:${challenge}`
-  );
-
-  return J({
-    success: true,
-    authenticated: true,
-    token,
-    session
-  });
-}
-
-/* =========================================================
-   TELEGRAM STATUS
-========================================================= */
-
-async function TELEGRAM_STATUS(
-  request,
-  env
-) {
-  const context =
-    await GET_AUTH_CONTEXT(
-      request,
-      env
-    );
-
-  if (!context) {
-    return J({
-      success: true,
-      authenticated: false
-    });
-  }
-
-  return J({
-    success: true,
-    authenticated: true,
-    session: context
-  });
-}
-
-/* =========================================================
-   WEBHOOK
-========================================================= */
-
-async function WEBHOOK(
-  request,
-  env
-) {
-  const update =
-    await request
-      .json()
-      .catch(() => null);
-
-  if (!update) {
-    return J(
-      {
-        success: false,
-        error:
-          "invalid telegram update"
-      },
-      400
-    );
-  }
-
-  const message =
-    update.message ||
-    update.edited_message;
-
-  if (!message) {
-    return J({
-      success: true,
-      ignored: true
-    });
-  }
-
-  const from =
-    message.from;
-
-  const telegramId =
-    String(
-      from?.id || ""
-    );
-
-  const text =
-    String(
-      message.text || ""
-    ).trim();
-
-  if (!telegramId) {
-    return J({
-      success: true,
-      ignored: true
-    });
-  }
-
-  if (
-    text === "/start" ||
-    text.startsWith("/start ")
-  ) {
-    const payload =
-      text.split(" ")[1] || "";
-
-    if (
-      payload.startsWith(
-        "admin_"
-      )
-    ) {
-      const challenge =
-        payload.slice(6);
-
-      if (env.AUTH_KV) {
-        const stored =
-          await env.AUTH_KV.get(
-            `admin_challenge:${challenge}`,
-            "json"
-          );
-
-        if (
-          stored &&
-          String(
-            stored.telegram_id
-          ) === telegramId
-        ) {
-          const admin =
-            await env.AUTH_KV.get(
-              `admin:${telegramId}`,
-              "json"
-            );
-
-          if (
-            admin &&
-            admin.active !== false
-          ) {
-            await TG(
-              env,
-              "sendMessage",
-              {
-                chat_id:
-                  message.chat.id,
-                text:
-                  "احراز هویت مدیر انجام شد. حالا به پنل برگردید."
-              }
-            );
-
-            return J({
-              success: true,
-              authenticated:
-                true
-            });
-          }
-        }
-      }
-    }
-  }
-
-  return J({
-    success: true,
-    processed: true
-  });
-}
-
-export const adminTelegramWebhook =
-  WEBHOOK;
-
-/* =========================================================
-   PLAYERS
-========================================================= */
-
-async function ADMIN_PLAYERS(
-  request,
-  env
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_PLAYERS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  const url =
-    new URL(request.url);
-
-  const limit =
-    Math.min(
-      Math.max(
-        Number(
-          url.searchParams.get(
-            "limit"
-          ) || 50
-        ),
-        1
-      ),
-      200
-    );
-
-  const search =
-    String(
-      url.searchParams.get(
-        "search"
-      ) || ""
-    ).trim();
-
-  let result;
-
-  if (search) {
-    const like =
-      `%${search}%`;
-
-    result =
-      await env.DB.prepare(`
-        SELECT *
-        FROM players
-        WHERE
-          username LIKE ?
-          OR telegram_id LIKE ?
-        ORDER BY id DESC
-        LIMIT ?
-      `).bind(
-        like,
-        like,
-        limit
-      ).all();
-
-  } else {
-    result =
-      await env.DB.prepare(`
-        SELECT *
-        FROM players
-        ORDER BY id DESC
-        LIMIT ?
-      `).bind(
-        limit
-      ).all();
-  }
-
-  return J({
-    success: true,
-    players:
-      result.results || []
-  });
-}
-
-/* =========================================================
-   PLAYER
-========================================================= */
-
-async function ADMIN_PLAYER(
-  request,
-  env,
-  playerId
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_PLAYERS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  const player =
-    await env.DB.prepare(`
-      SELECT *
-      FROM players
-      WHERE id = ?
-      LIMIT 1
-    `).bind(
-      playerId
-    ).first();
-
-  if (!player) {
-    return J(
-      {
-        success: false,
-        error:
-          "player not found"
-      },
-      404
-    );
-  }
-
-  let country = null;
-
-  if (player.country_id) {
-    country =
-      await env.DB.prepare(`
-        SELECT *
-        FROM countries
-        WHERE id = ?
-        LIMIT 1
-      `).bind(
-        player.country_id
-      ).first();
-  }
-
-  let wallet = null;
-
-  try {
-    wallet =
-      await env.DB.prepare(`
-        SELECT *
-        FROM player_wallets
-        WHERE player_id = ?
-        LIMIT 1
-      `).bind(
-        playerId
-      ).first();
-  } catch {}
-
-  let army = null;
-
-  try {
-    army =
-      await env.DB.prepare(`
-        SELECT *
-        FROM tw_army
-        WHERE player_id = ?
-        LIMIT 1
-      `).bind(
-        playerId
-      ).first();
-  } catch {}
-
-  return J({
-    success: true,
-    player,
-    country,
-    wallet,
-    army
-  });
-}
-
-/* =========================================================
-   PLAYER MONEY
-========================================================= */
-
-async function ADMIN_PLAYER_MONEY(
-  request,
-  env,
-  playerId
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_MONEY"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  const data =
-    await PARSE(request);
-
-  const amount =
-    Number(data.amount);
-
-  if (
-    !Number.isFinite(amount) ||
-    !Number.isInteger(amount)
-  ) {
-    return J(
-      {
-        success: false,
-        error:
-          "invalid amount"
-      },
-      400
-    );
-  }
-
-  const player =
-    await env.DB.prepare(`
-      SELECT *
-      FROM players
-      WHERE id = ?
-      LIMIT 1
-    `).bind(
-      playerId
-    ).first();
-
-  if (!player) {
-    return J(
-      {
-        success: false,
-        error:
-          "player not found"
-      },
-      404
-    );
-  }
-
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS player_wallets (
-      player_id INTEGER PRIMARY KEY,
-      money INTEGER DEFAULT 0,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `).run();
-
-  await env.DB.prepare(`
-    INSERT INTO player_wallets
-    (
-      player_id,
-      money
-    )
-    VALUES (?, ?)
-    ON CONFLICT(player_id)
-    DO UPDATE SET
-      money =
-        player_wallets.money +
-        excluded.money,
-      updated_at =
-        CURRENT_TIMESTAMP
-  `).bind(
-    playerId,
-    amount
-  ).run();
-
-  await AUDIT(
-    env.DB,
-    auth.context,
-    "PLAYER_MONEY",
-    "player",
-    playerId,
-    {
-      amount
-    }
-  );
-
-  const wallet =
-    await env.DB.prepare(`
-      SELECT *
-      FROM player_wallets
-      WHERE player_id = ?
-      LIMIT 1
-    `).bind(
-      playerId
-    ).first();
-
-  return J({
-    success: true,
-    wallet
-  });
-}
-
-/* =========================================================
-   ADMIN LIST
-========================================================= */
-
-async function ADMIN_LIST(
-  request,
-  env
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_SETTINGS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  if (!env.AUTH_KV) {
-    return J(
-      {
-        success: false,
-        error:
-          "AUTH_KV is not configured"
-      },
-      500
-    );
-  }
-
-  const admins = [];
-
-  try {
-    const list =
-      await env.AUTH_KV.list({
-        prefix: "admin:"
-      });
-
-    for (
-      const key of
-        list.keys || []
-    ) {
-      const telegramId =
-        key.name.substring(
-          "admin:".length
-        );
-
-      const admin =
-        await env.AUTH_KV.get(
-          key.name,
-          "json"
-        );
-
-      if (admin) {
-        admins.push({
-          ...admin,
-          telegram_id:
-            admin.telegram_id ||
-            telegramId
-        });
-      }
-    }
-
-  } catch (e) {
-    console.error(
-      "ADMIN_LIST_ERROR",
-      e
-    );
-  }
-
-  return J({
-    success: true,
-    admins
-  });
-}
-
-/* =========================================================
-   CREATE ADMIN
-========================================================= */
-
-async function ADMIN_CREATE(
-  request,
-  env
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_SETTINGS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  if (!OWNER(auth.context)) {
-    return J(
-      {
-        success: false,
-        error:
-          "OWNER permission required"
-      },
-      403
-    );
-  }
-
-  const data =
-    await PARSE(request);
-
-  const telegramId =
-    String(
-      data.telegram_id || ""
-    ).trim();
-
-  const role =
-    String(
-      data.role || "ADMIN"
-    ).toUpperCase();
-
-  let permissions =
-    Array.isArray(
-      data.permissions
-    )
-      ? data.permissions.filter(
-          p => PERMS.includes(p)
-        )
-      : [...PERMS];
-
-  if (!telegramId) {
-    return J(
-      {
-        success: false,
-        error:
-          "telegram_id is required"
-      },
-      400
-    );
-  }
-
-  if (
-    role !== "ADMIN" &&
-    role !== "OWNER"
-  ) {
-    return J(
-      {
-        success: false,
-        error:
-          "invalid role"
-      },
-      400
-    );
-  }
-
-  if (role === "OWNER") {
-    permissions =
-      [...PERMS];
-  }
-
-  const record = {
-    telegram_id:
-      telegramId,
-    role,
-    permissions,
-    active: true,
-    created_at: NOW()
-  };
-
-  await env.AUTH_KV.put(
-    `admin:${telegramId}`,
-    JSON.stringify(record)
-  );
-
-  await AUDIT(
-    env.DB,
-    auth.context,
-    "CREATE_ADMIN",
-    "admin",
-    telegramId,
-    {
-      role,
-      permissions
-    }
-  );
-
-  return J({
-    success: true,
-    admin: record
-  });
-}
-
-/* =========================================================
-   UPDATE ADMIN
-========================================================= */
 
 async function ADMIN_UPDATE(
   request,
@@ -2474,1251 +1527,117 @@ async function ADMIN_UPDATE(
   const auth =
     await REQUIRE(
       request,
-      env,
-      "MANAGE_SETTINGS"
+      env
     );
 
-  if (auth.error) {
-    return auth.error;
+  if (!auth.ok) {
+    return auth.response;
   }
 
-  if (!OWNER(auth.context)) {
+  if (
+    auth.context.admin.role !==
+    "OWNER"
+  ) {
     return J(
       {
         success: false,
         error:
-          "OWNER permission required"
+          "Only OWNER can update admins"
       },
       403
     );
   }
 
-  const existing =
-    await env.AUTH_KV.get(
-      `admin:${telegramId}`,
-      "json"
+  const admin =
+    await getAdmin(
+      env,
+      telegramId
     );
 
-  if (!existing) {
+  if (!admin) {
     return J(
       {
         success: false,
         error:
-          "admin not found"
+          "Admin not found"
       },
       404
     );
   }
 
-  const data =
-    await PARSE(request);
+  const body =
+    await BODY(request);
 
-  const updated = {
-    ...existing
-  };
-
-  if (data.role) {
-    const role =
+  if (
+    body.username !==
+    undefined
+  ) {
+    admin.username =
       String(
-        data.role
-      ).toUpperCase();
-
-    if (
-      role !== "ADMIN" &&
-      role !== "OWNER"
-    ) {
-      return J(
-        {
-          success: false,
-          error:
-            "invalid role"
-        },
-        400
+        body.username
       );
-    }
-
-    updated.role =
-      role;
   }
 
   if (
     Array.isArray(
-      data.permissions
+      body.permissions
     )
   ) {
-    updated.permissions =
-      data.permissions.filter(
-        p => PERMS.includes(p)
+    admin.permissions =
+      body.permissions.filter(
+        permission =>
+          PERMS.includes(
+            permission
+          )
       );
   }
 
   if (
-    data.active !== undefined
+    body.active !==
+    undefined
   ) {
-    updated.active =
-      Boolean(data.active);
+    admin.active =
+      Boolean(
+        body.active
+      );
   }
 
   if (
-    updated.role === "OWNER"
+    body.login_code ||
+    body.code
   ) {
-    updated.permissions =
-      [...PERMS];
+    admin.login_code =
+      String(
+        body.login_code ||
+        body.code
+      );
   }
 
-  await env.AUTH_KV.put(
-    `admin:${telegramId}`,
-    JSON.stringify(updated)
-  );
+  admin.updated_at =
+    new Date().toISOString();
 
-  await AUDIT(
-    env.DB,
-    auth.context,
-    "UPDATE_ADMIN",
-    "admin",
+  await saveAdmin(
+    env,
     telegramId,
-    updated
+    admin
   );
 
-  return J({
-    success: true,
-    admin: updated
-  });
-}
-
-/* =========================================================
-   DELETE ADMIN
-========================================================= */
-
-async function ADMIN_DELETE(
-  request,
-  env,
-  telegramId
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_SETTINGS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  if (!OWNER(auth.context)) {
-  const data = new TextEncoder().encode(
-    String(value)
-  );
-
-  const hash =
-    await crypto.subtle.digest(
-      "SHA-256",
-      data
-    );
-
-  return Array.from(
-    new Uint8Array(hash)
-  )
-    .map(
-      x => x.toString(16).padStart(2, "0")
-    )
-    .join("");
-}
-
-async function PARSE(request) {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
-}
-
-async function TG(env, method, data = {}) {
-  if (!env.TELEGRAM_BOT_TOKEN) {
-    throw new Error(
-      "TELEGRAM_BOT_TOKEN is not configured"
-    );
-  }
-
-  const response = await fetch(
-    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
+  await ADMIN_LOG(
+    env,
+    auth.context.admin.telegram_id,
+    "ADMIN_UPDATE",
     {
-      method: "POST",
-      headers: {
-        "content-type": "application/json"
-      },
-      body: JSON.stringify(data)
-    }
-  );
-
-  return await response.json();
-}
-
-function OWNER(context) {
-  return context?.role === "OWNER";
-}
-
-function HAS(context, permission) {
-  if (!context) return false;
-
-  if (context.role === "OWNER") {
-    return true;
-  }
-
-  return Array.isArray(context.permissions) &&
-    context.permissions.includes(permission);
-}
-
-async function AUDIT(
-  db,
-  context,
-  action,
-  targetType = "",
-  targetId = "",
-  details = {}
-) {
-  try {
-    await db.prepare(`
-      CREATE TABLE IF NOT EXISTS tw_admin_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        telegram_id TEXT,
-        role TEXT,
-        action TEXT,
-        target_type TEXT,
-        target_id TEXT,
-        details TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      )
-    `).run();
-
-    await db.prepare(`
-      INSERT INTO tw_admin_logs
-      (
-        telegram_id,
-        role,
-        action,
-        target_type,
-        target_id,
-        details
-      )
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(
-      context?.telegram_id || "",
-      context?.role || "",
-      action,
-      targetType,
-      String(targetId || ""),
-      JSON.stringify(details)
-    ).run();
-
-  } catch (e) {
-    console.error(
-      "AUDIT_ERROR",
-      e
-    );
-  }
-}
-
-async function GET_AUTH_CONTEXT(
-  request,
-  env
-) {
-  const auth =
-    request.headers.get(
-      "Authorization"
-    ) || "";
-
-  let token = "";
-
-  if (
-    auth.toLowerCase()
-      .startsWith("bearer ")
-  ) {
-    token = auth.slice(7).trim();
-  }
-
-  const url =
-    new URL(request.url);
-
-  if (!token) {
-    token =
-      url.searchParams.get(
-        "token"
-      ) || "";
-  }
-
-  if (!token) {
-    return null;
-  }
-
-  if (!env.AUTH_KV) {
-    return null;
-  }
-
-  return await env.AUTH_KV.get(
-    `admin_session:${token}`,
-    "json"
-  );
-}
-
-async function REQUIRE(
-  request,
-  env,
-  permission = null
-) {
-  const context =
-    await GET_AUTH_CONTEXT(
-      request,
-      env
-    );
-
-  if (!context) {
-    return {
-      error: J({
-        success: false,
-        error: "احراز هویت لازم است"
-      }, 401)
-    };
-  }
-
-  if (
-    permission &&
-    !HAS(context, permission)
-  ) {
-    return {
-      error: J({
-        success: false,
-        error: "دسترسی کافی نیست"
-      }, 403)
-    };
-  }
-
-  return {
-    context
-  };
-}
-
-/* =========================================================
-   AUTH
-========================================================= */
-
-async function AUTH(request, env) {
-  const data =
-    await PARSE(request);
-
-  const telegramId =
-    String(
-      data.telegram_id || ""
-    ).trim();
-
-  if (!telegramId) {
-    return J({
-      success: false,
-      error: "telegram_id is required"
-    }, 400);
-  }
-
-  if (!env.AUTH_KV) {
-    return J({
-      success: false,
-      error: "AUTH_KV is not configured"
-    }, 500);
-  }
-
-  const challenge =
-    CHALLENGE();
-
-  await env.AUTH_KV.put(
-    `admin_challenge:${challenge}`,
-    JSON.stringify({
-      telegram_id: telegramId,
-      created_at: Date.now()
-    }),
-    {
-      expirationTtl: 600
+      telegram_id:
+        telegramId
     }
   );
 
   return J({
     success: true,
-    challenge,
-    expires_in: 600
-  });
-}
-
-/* =========================================================
-   OWNER SETUP
-========================================================= */
-
-async function SETUP_OWNER(
-  request,
-  env
-) {
-  const data =
-    await PARSE(request);
-
-  const setupKey =
-    String(
-      data.setup_key || ""
-    );
-
-  if (
-    !env.ADMIN_SETUP_KEY ||
-    setupKey !== env.ADMIN_SETUP_KEY
-  ) {
-    return J({
-      success: false,
-      error: "invalid setup key"
-    }, 403);
-  }
-
-  const telegramId =
-    String(
-      data.telegram_id || ""
-    ).trim();
-
-  if (!telegramId) {
-    return J({
-      success: false,
-      error: "telegram_id is required"
-    }, 400);
-  }
-
-  if (!env.AUTH_KV) {
-    return J({
-      success: false,
-      error: "AUTH_KV is not configured"
-    }, 500);
-  }
-
-  const permissions =
-    [...PERMS];
-
-  const admin = {
-    telegram_id: telegramId,
-    role: "OWNER",
-    permissions,
-    active: true,
-    created_at: NOW()
-  };
-
-  await env.AUTH_KV.put(
-    `admin:${telegramId}`,
-    JSON.stringify(admin)
-  );
-
-  return J({
-    success: true,
-    message: "OWNER configured",
     admin
   });
 }
 
-/* =========================================================
-   TELEGRAM START
-========================================================= */
-
-async function TELEGRAM_START(
-  request,
-  env
-) {
-  const data =
-    await PARSE(request);
-
-  const telegramId =
-    String(
-      data.telegram_id || ""
-    ).trim();
-
-  const challenge =
-    String(
-      data.challenge || ""
-    ).trim();
-
-  if (
-    !telegramId ||
-    !challenge
-  ) {
-    return J({
-      success: false,
-      error:
-        "telegram_id and challenge are required"
-    }, 400);
-  }
-
-  if (!env.AUTH_KV) {
-    return J({
-      success: false,
-      error: "AUTH_KV is not configured"
-    }, 500);
-  }
-
-  const stored =
-    await env.AUTH_KV.get(
-      `admin_challenge:${challenge}`,
-      "json"
-    );
-
-  if (!stored) {
-    return J({
-      success: false,
-      error: "challenge expired"
-    }, 401);
-  }
-
-  if (
-    String(stored.telegram_id) !==
-    telegramId
-  ) {
-    return J({
-      success: false,
-      error: "invalid challenge"
-    }, 403);
-  }
-
-  const admin =
-    await env.AUTH_KV.get(
-      `admin:${telegramId}`,
-      "json"
-    );
-
-  if (
-    !admin ||
-    admin.active === false
-  ) {
-    return J({
-      success: false,
-      error: "admin access denied"
-    }, 403);
-  }
-
-  const token =
-    TOKEN();
-
-  const session = {
-    token,
-    telegram_id: telegramId,
-    role: admin.role,
-    permissions:
-      admin.permissions || [],
-    created_at: NOW()
-  };
-
-  await env.AUTH_KV.put(
-    `admin_session:${token}`,
-    JSON.stringify(session),
-    {
-      expirationTtl: 86400
-    }
-  );
-
-  await env.AUTH_KV.delete(
-    `admin_challenge:${challenge}`
-  );
-
-  return J({
-    success: true,
-    authenticated: true,
-    token,
-    session
-  });
-}
-
-/* =========================================================
-   TELEGRAM STATUS
-========================================================= */
-
-async function TELEGRAM_STATUS(
-  request,
-  env
-) {
-  const context =
-    await GET_AUTH_CONTEXT(
-      request,
-      env
-    );
-
-  if (!context) {
-    return J({
-      success: true,
-      authenticated: false
-    });
-  }
-
-  return J({
-    success: true,
-    authenticated: true,
-    session: context
-  });
-}
-
-/* =========================================================
-   WEBHOOK
-========================================================= */
-
-async function WEBHOOK(
-  request,
-  env
-) {
-  const update =
-    await request
-      .json()
-      .catch(() => null);
-
-  if (!update) {
-    return J({
-      success: false,
-      error: "invalid telegram update"
-    }, 400);
-  }
-
-  const message =
-    update.message ||
-    update.edited_message;
-
-  if (!message) {
-    return J({
-      success: true,
-      ignored: true
-    });
-  }
-
-  const from =
-    message.from;
-
-  const telegramId =
-    String(
-      from?.id || ""
-    );
-
-  const text =
-    String(
-      message.text || ""
-    ).trim();
-
-  if (!telegramId) {
-    return J({
-      success: true,
-      ignored: true
-    });
-  }
-
-  if (
-    text === "/start" ||
-    text.startsWith("/start ")
-  ) {
-    const payload =
-      text.split(" ")[1] || "";
-
-    if (
-      payload.startsWith("admin_")
-    ) {
-      const challenge =
-        payload.slice(6);
-
-      if (env.AUTH_KV) {
-        const stored =
-          await env.AUTH_KV.get(
-            `admin_challenge:${challenge}`,
-            "json"
-          );
-
-        if (
-          stored &&
-          String(stored.telegram_id) ===
-          telegramId
-        ) {
-          const admin =
-            await env.AUTH_KV.get(
-              `admin:${telegramId}`,
-              "json"
-            );
-
-          if (
-            admin &&
-            admin.active !== false
-          ) {
-            await TG(
-              env,
-              "sendMessage",
-              {
-                chat_id:
-                  message.chat.id,
-                text:
-                  "احراز هویت مدیر انجام شد. حالا به پنل برگردید."
-              }
-            );
-
-            return J({
-              success: true,
-              authenticated: true
-            });
-          }
-        }
-      }
-    }
-  }
-
-  return J({
-    success: true,
-    processed: true
-  });
-}
-
-export const adminTelegramWebhook =
-  WEBHOOK;
-
-/* =========================================================
-   PLAYERS
-========================================================= */
-
-async function ADMIN_PLAYERS(
-  request,
-  env
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_PLAYERS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  const url =
-    new URL(request.url);
-
-  const limit =
-    Math.min(
-      Math.max(
-        Number(
-          url.searchParams.get(
-            "limit"
-          ) || 50
-        ),
-        1
-      ),
-      200
-    );
-
-  const search =
-    String(
-      url.searchParams.get(
-        "search"
-      ) || ""
-    ).trim();
-
-  let result;
-
-  if (search) {
-    const like =
-      `%${search}%`;
-
-    result =
-      await env.DB.prepare(`
-        SELECT *
-        FROM players
-        WHERE
-          username LIKE ?
-          OR telegram_id LIKE ?
-        ORDER BY id DESC
-        LIMIT ?
-      `).bind(
-        like,
-        like,
-        limit
-      ).all();
-
-  } else {
-    result =
-      await env.DB.prepare(`
-        SELECT *
-        FROM players
-        ORDER BY id DESC
-        LIMIT ?
-      `).bind(
-        limit
-      ).all();
-  }
-
-  return J({
-    success: true,
-    players:
-      result.results || []
-  });
-}
-
-/* =========================================================
-   PLAYER
-========================================================= */
-
-async function ADMIN_PLAYER(
-  request,
-  env,
-  playerId
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_PLAYERS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  const player =
-    await env.DB.prepare(`
-      SELECT *
-      FROM players
-      WHERE id = ?
-      LIMIT 1
-    `).bind(
-      playerId
-    ).first();
-
-  if (!player) {
-    return J({
-      success: false,
-      error: "player not found"
-    }, 404);
-  }
-
-  let country = null;
-
-  if (player.country_id) {
-    country =
-      await env.DB.prepare(`
-        SELECT *
-        FROM countries
-        WHERE id = ?
-        LIMIT 1
-      `).bind(
-        player.country_id
-      ).first();
-  }
-
-  let wallet = null;
-
-  try {
-    wallet =
-      await env.DB.prepare(`
-        SELECT *
-        FROM player_wallets
-        WHERE player_id = ?
-        LIMIT 1
-      `).bind(
-        playerId
-      ).first();
-  } catch {}
-
-  let army = null;
-
-  try {
-    army =
-      await env.DB.prepare(`
-        SELECT *
-        FROM tw_army
-        WHERE player_id = ?
-        LIMIT 1
-      `).bind(
-        playerId
-      ).first();
-  } catch {}
-
-  return J({
-    success: true,
-    player,
-    country,
-    wallet,
-    army
-  });
-}
-
-/* =========================================================
-   PLAYER MONEY
-========================================================= */
-
-async function ADMIN_PLAYER_MONEY(
-  request,
-  env,
-  playerId
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_MONEY"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  const data =
-    await PARSE(request);
-
-  const amount =
-    Number(data.amount);
-
-  if (
-    !Number.isFinite(amount) ||
-    !Number.isInteger(amount)
-  ) {
-    return J({
-      success: false,
-      error: "invalid amount"
-    }, 400);
-  }
-
-  const player =
-    await env.DB.prepare(`
-      SELECT *
-      FROM players
-      WHERE id = ?
-      LIMIT 1
-    `).bind(
-      playerId
-    ).first();
-
-  if (!player) {
-    return J({
-      success: false,
-      error: "player not found"
-    }, 404);
-  }
-
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS player_wallets (
-      player_id INTEGER PRIMARY KEY,
-      money INTEGER DEFAULT 0,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `).run();
-
-  await env.DB.prepare(`
-    INSERT INTO player_wallets
-    (
-      player_id,
-      money
-    )
-    VALUES (?, ?)
-    ON CONFLICT(player_id)
-    DO UPDATE SET
-      money = player_wallets.money + excluded.money,
-      updated_at = CURRENT_TIMESTAMP
-  `).bind(
-    playerId,
-    amount
-  ).run();
-
-  await AUDIT(
-    env.DB,
-    auth.context,
-    "PLAYER_MONEY",
-    "player",
-    playerId,
-    {
-      amount
-    }
-  );
-
-  const wallet =
-    await env.DB.prepare(`
-      SELECT *
-      FROM player_wallets
-      WHERE player_id = ?
-      LIMIT 1
-    `).bind(
-      playerId
-    ).first();
-
-  return J({
-    success: true,
-    wallet
-  });
-}
-
-/* =========================================================
-   ADMIN LIST
-========================================================= */
-
-async function ADMIN_LIST(
-  request,
-  env
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_SETTINGS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  if (!env.AUTH_KV) {
-    return J({
-      success: false,
-      error: "AUTH_KV is not configured"
-    }, 500);
-  }
-
-  const list = [];
-
-  try {
-    const result =
-      await env.DB.prepare(`
-        SELECT
-          telegram_id,
-          role,
-          active,
-          created_at
-        FROM tw_admins
-        ORDER BY id DESC
-      `).all();
-
-    for (
-      const row of
-      result.results || []
-    ) {
-      list.push(row);
-    }
-
-  } catch {
-    return J({
-      success: true,
-      admins: list
-    });
-  }
-
-  return J({
-    success: true,
-    admins: list
-  });
-}
-
-/* =========================================================
-   CREATE ADMIN
-========================================================= */
-
-async function ADMIN_CREATE(
-  request,
-  env
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_SETTINGS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  if (!OWNER(auth.context)) {
-    return J({
-      success: false,
-      error: "OWNER permission required"
-    }, 403);
-  }
-
-  const data =
-    await PARSE(request);
-
-  const telegramId =
-    String(
-      data.telegram_id || ""
-    ).trim();
-
-  const role =
-    String(
-      data.role || "ADMIN"
-    ).toUpperCase();
-
-  let permissions =
-    Array.isArray(
-      data.permissions
-    )
-      ? data.permissions.filter(
-          p => PERMS.includes(p)
-        )
-      : [...PERMS];
-
-  if (!telegramId) {
-    return J({
-      success: false,
-      error: "telegram_id is required"
-    }, 400);
-  }
-
-  if (
-    role !== "ADMIN" &&
-    role !== "OWNER"
-  ) {
-    return J({
-      success: false,
-      error: "invalid role"
-    }, 400);
-  }
-
-  if (role === "OWNER") {
-    permissions =
-      [...PERMS];
-  }
-
-  const record = {
-    telegram_id: telegramId,
-    role,
-    permissions,
-    active: true,
-    created_at: NOW()
-  };
-
-  await env.AUTH_KV.put(
-    `admin:${telegramId}`,
-    JSON.stringify(record)
-  );
-
-  await AUDIT(
-    env.DB,
-    auth.context,
-    "CREATE_ADMIN",
-    "admin",
-    telegramId,
-    {
-      role,
-      permissions
-    }
-  );
-
-  return J({
-    success: true,
-    admin: record
-  });
-}
-
-/* =========================================================
-   UPDATE ADMIN
-========================================================= */
-
-async function ADMIN_UPDATE(
-  request,
-  env,
-  telegramId
-) {
-  const auth =
-    await REQUIRE(
-      request,
-      env,
-      "MANAGE_SETTINGS"
-    );
-
-  if (auth.error) {
-    return auth.error;
-  }
-
-  if (!OWNER(auth.context)) {
-    return J({
-      success: false,
-      error: "OWNER permission required"
-    }, 403);
-  }
-
-  const existing =
-    await env.AUTH_KV.get(
-      `admin:${telegramId}`,
-      "json"
-    );
-
-  if (!existing) {
-    return J({
-      success: false,
-      error: "admin not found"
-    }, 404);
-  }
-
-  const data =
-    await PARSE(request);
-
-  const updated = {
-    ...existing
-  };
-
-  if (data.role) {
-    const role =
-      String(
-        data.role
-      ).toUpperCase();
-
-    if (
-      role !== "ADMIN" &&
-      role !== "OWNER"
-    ) {
-      return J({
-        success: false,
-        error: "invalid role"
-      }, 400);
-    }
-
-    updated.role = role;
-  }
-
-  if (
-    Array.isArray(
-      data.permissions
-    )
-  ) {
-    updated.permissions =
-      data.permissions.filter(
-        p => PERMS.includes(p)
-      );
-  }
-
-  if (
-    data.active !== undefined
-  ) {
-    updated.active =
-      Boolean(data.active);
-  }
-
-  if (
-    updated.role === "OWNER"
-  ) {
-    updated.permissions =
-      [...PERMS];
-  }
-
-  await env.AUTH_KV.put(
-    `admin:${telegramId}`,
-    JSON.stringify(updated)
-  );
-
-  await AUDIT(
-    env.DB,
-    auth.context,
-    "UPDATE_ADMIN",
-    "admin",
-    telegramId,
-    updated
-  );
-
-  return J({
-    success: true,
-    admin: updated
-  });
-}
-
-/* =========================================================
-   DELETE ADMIN
-========================================================= */
-
 async function ADMIN_DELETE(
   request,
   env,
@@ -3727,64 +1646,80 @@ async function ADMIN_DELETE(
   const auth =
     await REQUIRE(
       request,
-      env,
-      "MANAGE_SETTINGS"
+      env
     );
 
-  if (auth.error) {
-    return auth.error;
-  }
-
-  if (!OWNER(auth.context)) {
-    return J({
-      success: false,
-      error: "OWNER permission required"
-    }, 403);
-  }
-
-  const existing =
-    await env.AUTH_KV.get(
-      `admin:${telegramId}`,
-      "json"
-    );
-
-  if (!existing) {
-    return J({
-      success: false,
-      error: "admin not found"
-    }, 404);
+  if (!auth.ok) {
+    return auth.response;
   }
 
   if (
-    existing.role === "OWNER"
+    auth.context.admin.role !==
+    "OWNER"
   ) {
-    return J({
-      success: false,
-      error: "OWNER cannot be deleted"
-    }, 403);
+    return J(
+      {
+        success: false,
+        error:
+          "Only OWNER can delete admins"
+      },
+      403
+    );
+  }
+
+  if (
+    String(
+      auth.context.admin.telegram_id
+    ) ===
+    String(telegramId)
+  ) {
+    return J(
+      {
+        success: false,
+        error:
+          "OWNER cannot delete itself"
+      },
+      400
+    );
+  }
+
+  const admin =
+    await getAdmin(
+      env,
+      telegramId
+    );
+
+  if (!admin) {
+    return J(
+      {
+        success: false,
+        error:
+          "Admin not found"
+      },
+      404
+    );
   }
 
   await env.AUTH_KV.delete(
     `admin:${telegramId}`
   );
 
-  await AUDIT(
-    env.DB,
-    auth.context,
-    "DELETE_ADMIN",
-    "admin",
-    telegramId
+  await ADMIN_LOG(
+    env,
+    auth.context.admin.telegram_id,
+    "ADMIN_DELETE",
+    {
+      telegram_id:
+        telegramId
+    }
   );
 
   return J({
     success: true,
-    deleted: true
+    message:
+      "Admin deleted"
   });
 }
-
-/* =========================================================
-   DASHBOARD
-========================================================= */
 
 async function DASHBOARD(
   request,
@@ -3793,16 +1728,18 @@ async function DASHBOARD(
   const auth =
     await REQUIRE(
       request,
-      env,
-      "MANAGE_SETTINGS"
+      env
     );
 
-  if (auth.error) {
-    return auth.error;
+  if (!auth.ok) {
+    return auth.response;
   }
 
   let players = 0;
   let countries = 0;
+  let news = 0;
+  let missions = 0;
+  let admins = 0;
 
   try {
     const row =
@@ -3812,42 +1749,103 @@ async function DASHBOARD(
       `).first();
 
     players =
-      Number(row?.count || 0);
-  } catch {}
+      Number(
+        row?.count || 0
+      );
+  } catch {
+  }
 
   try {
-  const row =
-    await env.DB.prepare(`
-      SELECT COUNT(*) AS count
-      FROM countries
-      WHERE active = 1
-    `).first();
+    const row =
+      await env.DB.prepare(`
+        SELECT COUNT(*) AS count
+        FROM countries
+        WHERE active = 1
+      `).first();
 
-  return J({
-    success: true,
-    count: Number(row?.count || 0)
-  });
+    countries =
+      Number(
+        row?.count || 0
+      );
+  } catch {
+    try {
+      const row =
+        await env.DB.prepare(`
+          SELECT COUNT(*) AS count
+          FROM countries
+        `).first();
 
-} catch (error) {
-  return J({
-    success: false,
-    error: error?.message || "خطا در دریافت تعداد کشورها"
-  }, 500);
-  }
+      countries =
+        Number(
+          row?.count || 0
+        );
+    } catch {
     }
+  }
+
+  try {
+    const row =
+      await env.DB.prepare(`
+        SELECT COUNT(*) AS count
+        FROM tw_news
+      `).first();
+
+    news =
+      Number(
+        row?.count || 0
+      );
+  } catch {
+  }
+
+  try {
+    const row =
+      await env.DB.prepare(`
+        SELECT COUNT(*) AS count
+        FROM tw_missions
+      `).first();
+
+    missions =
+      Number(
+        row?.count || 0
+      );
+  } catch {
+  }
+
+  try {
+    const result =
+      await env.AUTH_KV.list({
+        prefix: "admin:"
+      });
+
+    admins =
+      (result.keys || []).length;
+  } catch {
+  }
 
   return J({
     success: true,
     dashboard: {
       players,
-      countries
+      countries,
+      news,
+      missions,
+      admins
+    },
+    admin: {
+      telegram_id:
+        auth.context.admin.telegram_id,
+      username:
+        auth.context.admin.username ||
+        "",
+      role:
+        auth.context.admin.role ||
+        "ADMIN",
+      permissions:
+        auth.context.admin.permissions ||
+        []
     }
   });
 }
-
-/* =========================================================
-   LOGS
-========================================================= */
 
 async function LOGS(
   request,
@@ -3856,43 +1854,39 @@ async function LOGS(
   const auth =
     await REQUIRE(
       request,
-      env,
-      "MANAGE_SETTINGS"
+      env
     );
 
-  if (auth.error) {
-    return auth.error;
+  if (!auth.ok) {
+    return auth.response;
   }
-
-  const url =
-    new URL(request.url);
-
-  const limit =
-    Math.min(
-      Math.max(
-        Number(
-          url.searchParams.get(
-            "limit"
-          ) || 100
-        ),
-        1
-      ),
-      500
-    );
 
   try {
     await env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_admin_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         telegram_id TEXT,
-        role TEXT,
         action TEXT,
-        target_type TEXT,
-        target_id TEXT,
         details TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `).run();
+
+    const url =
+      new URL(request.url);
+
+    const limit =
+      Math.min(
+        Math.max(
+          Number(
+            url.searchParams.get(
+              "limit"
+            ) || 100
+          ),
+          1
+        ),
+        500
+      );
 
     const result =
       await env.DB.prepare(`
@@ -3900,130 +1894,95 @@ async function LOGS(
         FROM tw_admin_logs
         ORDER BY id DESC
         LIMIT ?
-      `).bind(
-        limit
-      ).all();
+      `)
+        .bind(limit)
+        .all();
 
     return J({
       success: true,
       logs:
         result.results || []
     });
-
   } catch (error) {
-    return J({
-      success: false,
-      error:
-        error?.message ||
-        "خطا در دریافت لاگ‌ها"
-    }, 500);
+    return J(
+      {
+        success: false,
+        error:
+          error?.message ||
+          "خطا در دریافت لاگ‌ها"
+      },
+      500
+    );
   }
 }
-
-/* =========================================================
-   ME
-========================================================= */
 
 async function ME(
   request,
   env
 ) {
-  const context =
-    await GET_AUTH_CONTEXT(
+  const auth =
+    await REQUIRE(
       request,
       env
     );
 
-  if (!context) {
-    return J({
-      success: false,
-      authenticated: false
-    }, 401);
+  if (!auth.ok) {
+    return auth.response;
   }
 
   return J({
     success: true,
-    authenticated: true,
-    admin: context
+    admin:
+      auth.context.admin
   });
 }
-
-/* =========================================================
-   LOGOUT
-========================================================= */
 
 async function LOGOUT(
   request,
   env
 ) {
-  const context =
-    await GET_AUTH_CONTEXT(
-      request,
-      env
-    );
+  const token =
+    getToken(request);
 
-  if (!context) {
-    return J({
-      success: true,
-      logged_out: true
-    });
-  }
-
-  if (
-    env.AUTH_KV &&
-    context.token
-  ) {
+  if (token) {
     await env.AUTH_KV.delete(
-      `admin_session:${context.token}`
+      `admin_session:${token}`
     );
   }
 
   return J({
     success: true,
-    logged_out: true
+    message:
+      "Logged out successfully"
   });
 }
-
-/* =========================================================
-   ROUTER
-========================================================= */
 
 export async function admin(
   request,
   env
 ) {
   try {
+    if (
+      request.method ===
+      "OPTIONS"
+    ) {
+      return J({
+        success: true
+      });
+    }
+
     const url =
       new URL(request.url);
 
     const path =
-      url.pathname;
-
-    const method =
-      request.method;
-
-    /* OPTIONS */
-
-    if (
-      method === "OPTIONS"
-    ) {
-      return new Response(
-        null,
-        {
-          status: 204,
-          headers: HEADERS
-        }
+      url.pathname.replace(
+        /^\/+|\/+$/g,
+        ""
       );
-    }
-
-    /* =====================================================
-       AUTH
-    ===================================================== */
 
     if (
       path ===
-        "/api/admin/auth" &&
-      method === "POST"
+      "api/admin/auth"
     ) {
       return AUTH(
         request,
@@ -4031,14 +1990,9 @@ export async function admin(
       );
     }
 
-    /* =====================================================
-       OWNER SETUP
-    ===================================================== */
-
     if (
       path ===
-        "/api/admin/setup-owner" &&
-      method === "POST"
+      "api/admin/setup-owner"
     ) {
       return SETUP_OWNER(
         request,
@@ -4046,14 +2000,9 @@ export async function admin(
       );
     }
 
-    /* =====================================================
-       TELEGRAM AUTH
-    ===================================================== */
-
     if (
       path ===
-        "/api/admin/telegram/start" &&
-      method === "POST"
+      "api/admin/telegram/start"
     ) {
       return TELEGRAM_START(
         request,
@@ -4063,8 +2012,7 @@ export async function admin(
 
     if (
       path ===
-        "/api/admin/telegram/status" &&
-      method === "GET"
+      "api/admin/telegram/status"
     ) {
       return TELEGRAM_STATUS(
         request,
@@ -4072,153 +2020,9 @@ export async function admin(
       );
     }
 
-    /* =====================================================
-       TELEGRAM WEBHOOK
-    ===================================================== */
-
-    if (
-      (
-        path ===
-          "/api/admin/telegram/webhook" ||
-        path ===
-          "/api/telegram/webhook"
-      ) &&
-      method === "POST"
-    ) {
-      return WEBHOOK(
-        request,
-        env
-      );
-    }
-
-    /* =====================================================
-       PLAYERS
-    ===================================================== */
-
     if (
       path ===
-        "/api/admin/players" &&
-      method === "GET"
-    ) {
-      return ADMIN_PLAYERS(
-        request,
-        env
-      );
-    }
-
-    const playerMatch =
-      path.match(
-        /^\/api\/admin\/players\/(\d+)$/
-      );
-
-    if (
-      playerMatch &&
-      method === "GET"
-    ) {
-      return ADMIN_PLAYER(
-        request,
-        env,
-        Number(
-          playerMatch[1]
-        )
-      );
-    }
-
-    /* =====================================================
-       PLAYER MONEY
-    ===================================================== */
-
-    const moneyMatch =
-      path.match(
-        /^\/api\/admin\/players\/(\d+)\/money$/
-      );
-
-    if (
-      moneyMatch &&
-      method === "POST"
-    ) {
-      return ADMIN_PLAYER_MONEY(
-        request,
-        env,
-        Number(
-          moneyMatch[1]
-        )
-      );
-    }
-
-    /* =====================================================
-       ADMIN LIST
-    ===================================================== */
-
-    if (
-      path ===
-        "/api/admin/admins" &&
-      method === "GET"
-    ) {
-      return ADMIN_LIST(
-        request,
-        env
-      );
-    }
-
-    /* =====================================================
-       CREATE ADMIN
-    ===================================================== */
-
-    if (
-      path ===
-        "/api/admin/admins" &&
-      method === "POST"
-    ) {
-      return ADMIN_CREATE(
-        request,
-        env
-      );
-    }
-
-    /* =====================================================
-       UPDATE / DELETE ADMIN
-    ===================================================== */
-
-    const adminMatch =
-      path.match(
-        /^\/api\/admin\/admins\/([^/]+)$/
-      );
-
-    if (
-      adminMatch &&
-      method === "PUT"
-    ) {
-      return ADMIN_UPDATE(
-        request,
-        env,
-        decodeURIComponent(
-          adminMatch[1]
-        )
-      );
-    }
-
-    if (
-      adminMatch &&
-      method === "DELETE"
-    ) {
-      return ADMIN_DELETE(
-        request,
-        env,
-        decodeURIComponent(
-          adminMatch[1]
-        )
-      );
-    }
-
-    /* =====================================================
-       DASHBOARD
-    ===================================================== */
-
-    if (
-      path ===
-        "/api/admin/dashboard" &&
-      method === "GET"
+      "api/admin/dashboard"
     ) {
       return DASHBOARD(
         request,
@@ -4226,29 +2030,9 @@ export async function admin(
       );
     }
 
-    /* =====================================================
-       LOGS
-    ===================================================== */
-
     if (
       path ===
-        "/api/admin/logs" &&
-      method === "GET"
-    ) {
-      return LOGS(
-        request,
-        env
-      );
-    }
-
-    /* =====================================================
-       ME
-    ===================================================== */
-
-    if (
-      path ===
-        "/api/admin/me" &&
-      method === "GET"
+      "api/admin/me"
     ) {
       return ME(
         request,
@@ -4256,14 +2040,9 @@ export async function admin(
       );
     }
 
-    /* =====================================================
-       LOGOUT
-    ===================================================== */
-
     if (
       path ===
-        "/api/admin/logout" &&
-      method === "POST"
+      "api/admin/logout"
     ) {
       return LOGOUT(
         request,
@@ -4271,28 +2050,159 @@ export async function admin(
       );
     }
 
-    /* =====================================================
-       NOT FOUND
-    ===================================================== */
+    if (
+      path ===
+      "api/admin/logs"
+    ) {
+      return LOGS(
+        request,
+        env
+      );
+    }
 
-    return J({
-      success: false,
-      error:
-        "Admin route not found",
-      path
-    }, 404);
+    if (
+      path ===
+      "api/admin/players"
+    ) {
+      if (
+        request.method ===
+        "GET"
+      ) {
+        return ADMIN_PLAYERS(
+          request,
+          env
+        );
+      }
+    }
 
-  } catch (error) {
-    console.error(
-      "ADMIN_ERROR:",
-      error
+    const playerMatch =
+      path.match(
+        /^api\/admin\/players\/(\d+)$/
+      );
+
+    if (playerMatch) {
+      if (
+        request.method ===
+        "GET"
+      ) {
+        return ADMIN_PLAYER(
+          request,
+          env,
+          playerMatch[1]
+        );
+      }
+    }
+
+    const moneyMatch =
+      path.match(
+        /^api\/admin\/players\/(\d+)\/money$/
+      );
+
+    if (moneyMatch) {
+      if (
+        request.method ===
+        "POST"
+      ) {
+        return ADMIN_PLAYER_MONEY(
+          request,
+          env,
+          moneyMatch[1]
+        );
+      }
+    }
+
+    if (
+      path ===
+      "api/admin/list"
+    ) {
+      if (
+        request.method ===
+        "GET"
+      ) {
+        return ADMIN_LIST(
+          request,
+          env
+        );
+      }
+    }
+
+    if (
+      path ===
+      "api/admin/create"
+    ) {
+      if (
+        request.method ===
+        "POST"
+      ) {
+        return ADMIN_CREATE(
+          request,
+          env
+        );
+      }
+    }
+
+    const updateMatch =
+      path.match(
+        /^api\/admin\/update\/([^/]+)$/
+      );
+
+    if (updateMatch) {
+      if (
+        request.method ===
+          "PUT" ||
+        request.method ===
+          "PATCH"
+      ) {
+        return ADMIN_UPDATE(
+          request,
+          env,
+          decodeURIComponent(
+            updateMatch[1]
+          )
+        );
+      }
+    }
+
+    const deleteMatch =
+      path.match(
+        /^api\/admin\/delete\/([^/]+)$/
+      );
+
+    if (deleteMatch) {
+      if (
+        request.method ===
+        "DELETE"
+      ) {
+        return ADMIN_DELETE(
+          request,
+          env,
+          decodeURIComponent(
+            deleteMatch[1]
+          )
+        );
+      }
+    }
+
+    return J(
+      {
+        success: false,
+        error:
+          "Admin endpoint not found"
+      },
+      404
     );
-
-    return J({
-      success: false,
-      error:
-        error?.message ||
-        "Internal server error"
-    }, 500);
+  } catch (error) {
+    return J(
+      {
+        success: false,
+        error:
+          error?.message ||
+          "خطای داخلی Admin"
+      },
+      500
+    );
   }
 }
+
+export const adminTelegramWebhook =
+  WEBHOOK;

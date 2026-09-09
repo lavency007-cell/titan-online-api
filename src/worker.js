@@ -1124,4 +1124,12 @@ export default {
         e
       );
 
-  
+  return J({
+        success: false,
+        error:
+          e?.message ||
+          "Internal server error"
+      }, 500);
+    }
+  }
+};

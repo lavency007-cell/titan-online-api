@@ -1315,7 +1315,7 @@ async function ADMIN_DELETE(
   }
 
   if (!OWNER(auth.context)) {
-    ret  const data = new TextEncoder().encode(
+  const data = new TextEncoder().encode(
     String(value)
   );
 

@@ -226,9 +226,10 @@ async function AUTH_START(request,env){
 async function COUNTRIES(env){
   return J({
     success:true,
-    marker:"NEW_COUNTRIES_20260909",
-    hasEnv:!!env,
-    hasDB:!!(env&&env.DB)
+    envKeys:env?Object.keys(env):[],
+    hasDB:!!(env&&env.DB),
+    hasAUTH_KV:!!(env&&env.AUTH_KV),
+    hasTelegram:!!(env&&env.TELEGRAM_BOT_TOKEN)
   });
 }
 

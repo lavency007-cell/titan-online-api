@@ -750,10 +750,165 @@ error:String(e)
 }
 
 async function SIMPLE_GAME_ROUTE(request,env){
-return await economy(request,env);
+return economy(request,env);
 }
 
-export default{
+const worker={
+async fetch(request,env){
+try{
+const url=new URL(request.url);
+const method=request.method;
+const p=url.pathname;
+
+if(method==="OPTIONS"){
+return new Response(null,{
+status:204,
+headers:HEADERS
+});
+}
+
+if(method==="GET"&&p==="/"){
+return J({
+success:true,
+game:"Titan World War",
+service:"Titan Online",
+status:"online",
+database:!!env.DB,
+auth:!!env.AUTH_KV,
+telegram:!!env.TELEGRAM_BOT_TOKEN
+});
+}
+
+if(method==="GET"&&p==="/api/health"){
+return J({
+success:true,
+game:"Titan World War",
+service:"Titan Online",
+status:"online",
+database:!!env.DB,
+auth:!!env.AUTH_KV,
+telegram:!!env.TELEGRAM_BOT_TOKEN
+});
+}
+
+if(method==="GET"&&p==="/api/test-bindings"){
+return J({
+success:true,
+bindings:{
+DB:!!env.DB,
+AUTH_KV:!!env.AUTH_KV,
+TELEGRAM_BOT_TOKEN:!!env.TELEGRAM_BOT_TOKEN
+}
+});
+}
+
+if(method==="POST"&&p==="/api/init"){
+return INIT(env);
+}
+
+if((method==="GET"||method==="POST")&&p==="/api/auth/start"){
+return AUTH_START(request,env);
+}
+
+if(method==="GET"&&p==="/api/auth/status"){
+return AUTH_STATUS(request,env);
+}
+
+if(method==="POST"&&p==="/api/auth/verify"){
+return AUTH_VERIFY(request,env);
+}
+
+if(method==="POST"&&p==="/api/telegram/webhook"){
+const cloned=request.clone();
+let result;
+
+try{
+result=await TELEGRAM_WEBHOOK(request,env);
+}catch(e){
+result=J({
+success:false,
+error:String(e)
+},500);
+}
+
+try{
+await adminTelegramWebhook(cloned,env);
+}catch{}
+
+return result;
+}
+
+if(p.startsWith("/api/admin")){
+return admin(request,env);
+}
+
+if(p.startsWith("/api/economy")){
+return economy(request,env);
+}
+
+if(p==="/api/game/army"){
+return economy(request,env);
+}
+
+if(
+p.startsWith("/api/messenger")||
+p.startsWith("/api/chat")||
+p.startsWith("/api/public-chat")||
+p.startsWith("/api/private-chat")
+){
+return handleMessenger(request,env);
+}
+
+if(method==="GET"&&p==="/api/countries"){
+return COUNTRIES(env);
+}
+
+if(p==="/api/player/me"){
+return PLAYER_ME(request,env);
+}
+
+if(method==="POST"&&p==="/api/player/select-country"){
+return SELECT_COUNTRY(request,env);
+}
+
+if(method==="GET"&&p==="/api/game/state"){
+return GAME_STATE(request,env);
+}
+
+if(
+p==="/api/game/buildings"||
+p==="/api/game/equipment"||
+p==="/api/game/technology"||
+p==="/api/game/medical"
+){
+return SIMPLE_GAME_ROUTE(request,env);
+}
+
+if(method==="GET"&&p==="/api/news"){
+return NEWS(env);
+}
+
+if(method==="GET"&&p==="/api/missions"){
+return MISSIONS(env);
+}
+
+return J({
+success:false,
+error:"Route not found",
+path:p
+},404);
+
+}catch(e){
+return J({
+success:false,
+error:"Internal Server Error",
+message:String(e)
+},500);
+}
+}
+};
+
+export default worker;
 async fetch(request,env){
 try{
 const url=new URL(request.url);

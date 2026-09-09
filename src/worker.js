@@ -224,26 +224,11 @@ async function AUTH_START(request,env){
 }
 
 async function COUNTRIES(env){
-  if(!env?.DB){
-    return W("D1 binding DB is not configured",500);
-  }
-
-  const result=await env.DB.prepare(`
-    SELECT
-      id,
-      name,
-      code,
-      flag,
-      treasury,
-      population,
-      created_at
-    FROM countries
-    ORDER BY id ASC
-  `).all();
-
   return J({
     success:true,
-    countries:result.results||[]
+    marker:"NEW_COUNTRIES_20260909",
+    hasEnv:!!env,
+    hasDB:!!(env&&env.DB)
   });
 }
 

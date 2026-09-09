@@ -58,7 +58,7 @@ const token=url.searchParams.get("token")||request.headers.get("Authorization")?
 if(!token)return J({success:true,authenticated:false});
 if(!env.AUTH_KV)return W("AUTH_KV is not configured",500);
 
-const session=await env.AUTH_KV.get("session:"+token,"json");
+  const session=await env.AUTH_KV.get("session:"+token,"json");
 
 if(!session)return J({success:true,authenticated:false});
 

@@ -329,10 +329,10 @@ async function COUNTRIES(env) {
       name,
       code,
       flag,
-      color,
-      active
+      treasury,
+      population,
+      created_at
     FROM countries
-    WHERE active = 1
     ORDER BY id ASC
   `).all();
 

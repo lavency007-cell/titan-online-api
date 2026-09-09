@@ -326,7 +326,11 @@ async function COUNTRIES(env) {
     success: true,
     test: "COUNTRIES_REACHED",
     hasEnv: !!env,
-    hasDB: !!(env && env.DB)
+    envKeys: env
+      ? Object.keys(env)
+      : [],
+    hasDB: !!(env && env.DB),
+    hasAUTH_KV: !!(env && env.AUTH_KV)
   });
 }
 

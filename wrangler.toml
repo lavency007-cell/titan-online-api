@@ -1,3 +1,8 @@
 name = "titanww-api"
 main = "src/worker.js"
 compatibility_date = "2026-09-09"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "titanww_db"
+database_id = "5ba850b9-f8eb-4f88-b62d-bd44b219dfec"

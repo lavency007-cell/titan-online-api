@@ -466,6 +466,103 @@ return M("Database initialized");
 if(method==="POST"&&p==="/api/auth/start"){
 return AUTH_START(request,env);
 }
+  async function AUTH_VERIFY(request,env){
+
+const data=await request.json().catch(()=>({}));
+
+const challenge=C(data.challenge);
+
+if(!challenge){
+return W("challenge is required");
+}
+
+if(!env.AUTH_KV){
+return W("AUTH_KV is not configured",500);
+}
+
+const challengeData=await env.AUTH_KV.get(
+"challenge:"+challenge,
+"json"
+);
+
+if(!challengeData){
+return W("challenge is invalid or expired",401);
+}
+
+const telegramId=C(
+challengeData.telegram_id
+);
+
+if(!telegramId){
+return W("invalid challenge data",401);
+}
+
+if(!env.DB){
+return W("D1 binding DB is not configured",500);
+}
+
+let player=await P(
+env.DB,
+telegramId
+);
+
+if(!player){
+
+const username=C(data.username)||"";
+
+await env.DB.prepare(
+"INSERT INTO players(telegram_id,username,last_login) VALUES(?,?,CURRENT_TIMESTAMP)"
+).bind(
+telegramId,
+username
+).run();
+
+player=await P(
+env.DB,
+telegramId
+);
+
+}else{
+
+await env.DB.prepare(
+"UPDATE players SET last_login=CURRENT_TIMESTAMP WHERE id=?"
+).bind(
+player.id
+).run();
+
+player=await P(
+env.DB,
+telegramId
+);
+
+}
+
+const token=crypto.randomUUID();
+
+await env.AUTH_KV.put(
+"session:"+token,
+JSON.stringify({
+telegram_id:telegramId,
+player_id:player.id,
+created_at:Date.now()
+}),
+{
+expirationTtl:2592000
+}
+);
+
+await env.AUTH_KV.delete(
+"challenge:"+challenge
+);
+
+return J({
+success:true,
+authenticated:true,
+token,
+player
+});
+
+  }
 
 if(method==="GET"&&p==="/api/auth/status"){
 return AUTH_STATUS(request,env);

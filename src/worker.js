@@ -17,17 +17,8 @@ function J(data,status=200){
   });
 }
 
-async function P(db,telegramId){
-  if(!telegramId)return null;
-  return await db.prepare(`
-    SELECT * FROM players
-    WHERE telegram_id=?
-    LIMIT 1
-  `).bind(String(telegramId)).first();
-}
-
-function W(text,status=400){
-  return J({success:false,error:text},status);
+function W(error,status=400){
+  return J({success:false,error},status);
 }
 
 function M(message,status=200){
@@ -39,30 +30,21 @@ function C(value){
   return String(value).trim();
 }
 
-async function TG(env,method,data={}){
-  if(!env.TELEGRAM_BOT_TOKEN){
-    throw new Error("TELEGRAM_BOT_TOKEN is not configured");
-  }
-
-  const response=await fetch(
-    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
-    {
-      method:"POST",
-      headers:{"content-type":"application/json"},
-      body:JSON.stringify(data)
-    }
-  );
-
-  return await response.json();
+async function P(db,telegramId){
+  if(!telegramId)return null;
+  return await db.prepare(`
+    SELECT *
+    FROM players
+    WHERE telegram_id=?
+    LIMIT 1
+  `).bind(String(telegramId)).first();
 }
 
 async function INIT(env){
-  const db=env.DB;
+  if(!env.DB)throw new Error("D1 binding DB is not configured");
 
-  if(!db)throw new Error("D1 binding DB is not configured");
-
-  await db.batch([
-    db.prepare(`
+  await env.DB.batch([
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS players(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         telegram_id TEXT UNIQUE NOT NULL,
@@ -72,8 +54,7 @@ async function INIT(env){
         last_login DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS countries(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
@@ -84,16 +65,14 @@ async function INIT(env){
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_army(
         player_id INTEGER PRIMARY KEY,
         soldiers INTEGER DEFAULT 0,
         morale INTEGER DEFAULT 100
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_buildings(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         player_id INTEGER NOT NULL,
@@ -102,8 +81,7 @@ async function INIT(env){
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_equipment(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         player_id INTEGER NOT NULL,
@@ -112,8 +90,7 @@ async function INIT(env){
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_technology(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         player_id INTEGER NOT NULL,
@@ -122,8 +99,7 @@ async function INIT(env){
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_medical(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         player_id INTEGER NOT NULL,
@@ -132,8 +108,7 @@ async function INIT(env){
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_news(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
@@ -143,8 +118,7 @@ async function INIT(env){
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `),
-
-    db.prepare(`
+    env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS tw_missions(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
@@ -159,33 +133,16 @@ async function INIT(env){
 
 async function AUTH_STATUS(request,env){
   const url=new URL(request.url);
-
   const token=
     url.searchParams.get("token")||
     request.headers.get("Authorization")?.replace(/^Bearer\s+/i,"");
 
-  if(!token){
-    return J({
-      success:true,
-      authenticated:false
-    });
-  }
+  if(!token)return J({success:true,authenticated:false});
+  if(!env.AUTH_KV)return W("AUTH_KV is not configured",500);
 
-  if(!env.AUTH_KV){
-    return W("AUTH_KV is not configured",500);
-  }
+  const session=await env.AUTH_KV.get(`session:${token}`,"json");
 
-  const session=await env.AUTH_KV.get(
-    `session:${token}`,
-    "json"
-  );
-
-  if(!session){
-    return J({
-      success:true,
-      authenticated:false
-    });
-  }
+  if(!session)return J({success:true,authenticated:false});
 
   return J({
     success:true,
@@ -198,13 +155,8 @@ async function AUTH_START(request,env){
   const data=await request.json().catch(()=>({}));
   const telegramId=C(data.telegram_id);
 
-  if(!telegramId){
-    return W("telegram_id is required");
-  }
-
-  if(!env.AUTH_KV){
-    return W("AUTH_KV is not configured",500);
-  }
+  if(!telegramId)return W("telegram_id is required");
+  if(!env.AUTH_KV)return W("AUTH_KV is not configured",500);
 
   const challenge=crypto.randomUUID();
 
@@ -224,10 +176,7 @@ async function AUTH_START(request,env){
 }
 
 async function COUNTRIES(env){
-async function COUNTRIES(env){
-  if(!env?.DB){
-    return W("D1 binding DB is not configured",500);
-  }
+  if(!env.DB)return W("D1 binding DB is not configured",500);
 
   const result=await env.DB.prepare(`
     SELECT
@@ -250,19 +199,13 @@ async function COUNTRIES(env){
 
 async function PLAYER_ME(request,env){
   const url=new URL(request.url);
-  const telegramId=C(
-    url.searchParams.get("telegram_id")
-  );
+  const telegramId=C(url.searchParams.get("telegram_id"));
 
-  if(!telegramId){
-    return W("telegram_id is required");
-  }
+  if(!telegramId)return W("telegram_id is required");
 
   const player=await P(env.DB,telegramId);
 
-  if(!player){
-    return W("بازیکن پیدا نشد",404);
-  }
+  if(!player)return W("بازیکن پیدا نشد",404);
 
   let country=null;
 
@@ -284,13 +227,10 @@ async function PLAYER_ME(request,env){
 
 async function PLAYER_SELECT_COUNTRY(request,env){
   const data=await request.json().catch(()=>({}));
-
   const telegramId=C(data.telegram_id);
   const countryId=Number(data.country_id);
 
-  if(!telegramId){
-    return W("telegram_id is required");
-  }
+  if(!telegramId)return W("telegram_id is required");
 
   if(!Number.isInteger(countryId)||countryId<=0){
     return W("country_id is required");
@@ -298,9 +238,7 @@ async function PLAYER_SELECT_COUNTRY(request,env){
 
   const player=await P(env.DB,telegramId);
 
-  if(!player){
-    return W("بازیکن پیدا نشد",404);
-  }
+  if(!player)return W("بازیکن پیدا نشد",404);
 
   const country=await env.DB.prepare(`
     SELECT *
@@ -309,22 +247,20 @@ async function PLAYER_SELECT_COUNTRY(request,env){
     LIMIT 1
   `).bind(countryId).first();
 
-  if(!country){
-    return W("کشور پیدا نشد",404);
-  }
+  if(!country)return W("کشور پیدا نشد",404);
 
   await env.DB.prepare(`
     UPDATE players
     SET country_id=?,
         last_login=CURRENT_TIMESTAMP
     WHERE id=?
-  `).bind(
-    countryId,
-    player.id
-  ).run();
+  `).bind(countryId,player.id).run();
+
+  const updatedPlayer=await P(env.DB,telegramId);
 
   return J({
     success:true,
+    player:updatedPlayer,
     player_id:player.id,
     country
   });
@@ -332,20 +268,13 @@ async function PLAYER_SELECT_COUNTRY(request,env){
 
 async function GAME_STATE(request,env){
   const url=new URL(request.url);
+  const telegramId=C(url.searchParams.get("telegram_id"));
 
-  const telegramId=C(
-    url.searchParams.get("telegram_id")
-  );
-
-  if(!telegramId){
-    return W("telegram_id is required");
-  }
+  if(!telegramId)return W("telegram_id is required");
 
   const player=await P(env.DB,telegramId);
 
-  if(!player){
-    return W("بازیکن پیدا نشد",404);
-  }
+  if(!player)return W("بازیکن پیدا نشد",404);
 
   let country=null;
 
@@ -383,20 +312,13 @@ async function GAME_STATE(request,env){
 
 async function SIMPLE_GAME_ROUTE(path,request,env){
   const url=new URL(request.url);
+  const telegramId=C(url.searchParams.get("telegram_id"));
 
-  const telegramId=C(
-    url.searchParams.get("telegram_id")
-  );
-
-  if(!telegramId){
-    return W("telegram_id is required");
-  }
+  if(!telegramId)return W("telegram_id is required");
 
   const player=await P(env.DB,telegramId);
 
-  if(!player){
-    return W("بازیکن پیدا نشد",404);
-  }
+  if(!player)return W("بازیکن پیدا نشد",404);
 
   const map={
     "/api/game/buildings":["tw_buildings","buildings"],
@@ -407,9 +329,7 @@ async function SIMPLE_GAME_ROUTE(path,request,env){
 
   const q=map[path];
 
-  if(!q){
-    return W("route not found",404);
-  }
+  if(!q)return W("route not found",404);
 
   const result=await env.DB.prepare(`
     SELECT *
@@ -425,8 +345,16 @@ async function SIMPLE_GAME_ROUTE(path,request,env){
 }
 
 async function NEWS(env){
+  if(!env.DB)return W("D1 binding DB is not configured",500);
+
   const result=await env.DB.prepare(`
-    SELECT *
+    SELECT
+      id,
+      title,
+      content,
+      image_url,
+      active,
+      created_at
     FROM tw_news
     WHERE active=1
     ORDER BY id DESC
@@ -440,6 +368,8 @@ async function NEWS(env){
 }
 
 async function MISSIONS(env){
+  if(!env.DB)return W("D1 binding DB is not configured",500);
+
   const result=await env.DB.prepare(`
     SELECT *
     FROM tw_missions
@@ -457,14 +387,11 @@ async function HEALTH(env){
   let database=false;
 
   try{
-    await env.DB.prepare(
-      "SELECT 1 AS ok"
-    ).first();
-
-    database=true;
-  }catch{
-    database=false;
-  }
+    if(env.DB){
+      await env.DB.prepare("SELECT 1 AS ok").first();
+      database=true;
+    }
+  }catch{}
 
   return J({
     success:true,
@@ -515,10 +442,8 @@ export default{
           status:204,
           headers:{
             "Access-Control-Allow-Origin":"*",
-            "Access-Control-Allow-Methods":
-              "GET,POST,PUT,DELETE,OPTIONS",
-            "Access-Control-Allow-Headers":
-              "Content-Type, Authorization"
+            "Access-Control-Allow-Methods":"GET,POST,PUT,DELETE,OPTIONS",
+            "Access-Control-Allow-Headers":"Content-Type, Authorization"
           }
         });
       }
@@ -545,24 +470,20 @@ export default{
         return M("Database initialized");
       }
 
-      if(p==="/api/auth/start"&&method==="POST"){
+      if(method==="POST"&&p==="/api/auth/start"){
         return AUTH_START(request,env);
       }
 
-      if(p==="/api/auth/status"&&method==="GET"){
+      if(method==="GET"&&p==="/api/auth/status"){
         return AUTH_STATUS(request,env);
       }
 
       if(
-        p==="/api/telegram/webhook"&&
-        method==="POST"
-      ){
-        return adminTelegramWebhook(request,env);
-      }
-
-      if(
-        p==="/api/admin/telegram/webhook"&&
-        method==="POST"
+        method==="POST"&&
+        (
+          p==="/api/telegram/webhook"||
+          p==="/api/admin/telegram/webhook"
+        )
       ){
         return adminTelegramWebhook(request,env);
       }
@@ -588,22 +509,19 @@ export default{
         return handleMessenger(request,env);
       }
 
-      if(p==="/api/countries"&&method==="GET"){
+      if(method==="GET"&&p==="/api/countries"){
         return COUNTRIES(env);
       }
 
-      if(p==="/api/player/me"&&method==="GET"){
+      if(method==="GET"&&p==="/api/player/me"){
         return PLAYER_ME(request,env);
       }
 
-      if(
-        p==="/api/player/select-country"&&
-        method==="POST"
-      ){
+      if(method==="POST"&&p==="/api/player/select-country"){
         return PLAYER_SELECT_COUNTRY(request,env);
       }
 
-      if(p==="/api/game/state"&&method==="GET"){
+      if(method==="GET"&&p==="/api/game/state"){
         return GAME_STATE(request,env);
       }
 
@@ -616,11 +534,11 @@ export default{
         return SIMPLE_GAME_ROUTE(p,request,env);
       }
 
-      if(p==="/api/news"&&method==="GET"){
+      if(method==="GET"&&p==="/api/news"){
         return NEWS(env);
       }
 
-      if(p==="/api/missions"&&method==="GET"){
+      if(method==="GET"&&p==="/api/missions"){
         return MISSIONS(env);
       }
 

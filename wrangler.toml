@@ -6,3 +6,7 @@ compatibility_date = "2026-09-09"
 binding = "DB"
 database_name = "titanww_db"
 database_id = "5ba850b9-f8eb-4f88-b62d-bd44b219dfec"
+
+[[kv_namespaces]]
+binding = "AUTH_KV"
+id = "238bb39a49f44c8283c7ab964cf75c4b"

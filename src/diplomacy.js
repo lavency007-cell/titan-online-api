@@ -6,95 +6,70 @@ const RELATIONS = {
   HOSTILE: "HOSTILE"
 };
 
-const RELATION_LEVEL = {
-  NEUTRAL: 0,
-  FRIENDLY: 1,
-  NON_AGGRESSION: 2,
-  ALLIANCE: 3,
-  HOSTILE: 4
+const RELATION_NAMES = {
+  NEUTRAL: "Neutral",
+  FRIENDLY: "Friendly",
+  NON_AGGRESSION: "Non-Aggression",
+  ALLIANCE: "Alliance",
+  HOSTILE: "Hostile"
 };
 
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store"
+function J(data, status = 200) {
+  return new Response(
+    JSON.stringify(data),
+    {
+      status,
+      headers: {
+        "content-type": "application/json; charset=UTF-8"
+      }
     }
-  });
+  );
 }
 
-async function readJson(request) {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
-}
+function bearer(request) {
+  const h = request.headers.get("authorization") || "";
 
-function getToken(request) {
-  const header =
-    request.headers.get("Authorization") || "";
-
-  if (!header.startsWith("Bearer ")) {
-    return "";
+  if (!h.toLowerCase().startsWith("bearer ")) {
+    return null;
   }
 
-  return header.substring(7).trim();
+  return h.slice(7).trim() || null;
 }
-
-
-/*
-=========================================================
-PLAYER AUTH
-=========================================================
-*/
 
 async function getPlayer(request, env) {
-  const token = getToken(request);
+  const token = bearer(request);
 
   if (!token) {
     return null;
   }
 
-  try {
-    const player = await env.DB.prepare(`
-      SELECT
-        ps.player_id,
-        p.username,
-        p.telegram_id,
-        p.country_id
-      FROM player_sessions ps
-      JOIN players p
-        ON p.id = ps.player_id
-      WHERE ps.token = ?
-      LIMIT 1
-    `)
-      .bind(token)
-      .first();
-
-    return player || null;
-  } catch {
-    return null;
-  }
+  return await env.DB.prepare(`
+    SELECT
+      ps.player_id,
+      p.username,
+      p.telegram_id,
+      p.country_id
+    FROM player_sessions ps
+    JOIN players p
+      ON p.id = ps.player_id
+    WHERE ps.token = ?
+    LIMIT 1
+  `)
+    .bind(token)
+    .first();
 }
 
-
-/*
-=========================================================
-COUNTRY
-=========================================================
-*/
-
 async function getCountry(env, countryId) {
+  if (!countryId) {
+    return null;
+  }
+
   return await env.DB.prepare(`
     SELECT
       id,
       name,
       code,
-      flag,
-      treasury,
-      population
+      flag
     FROM countries
     WHERE id = ?
     LIMIT 1
@@ -103,105 +78,78 @@ async function getCountry(env, countryId) {
     .first();
 }
 
-
-/*
-=========================================================
-RELATION HELPERS
-=========================================================
-*/
-
 function normalizePair(a, b) {
   const x = Number(a);
   const y = Number(b);
 
+  if (!Number.isInteger(x) || !Number.isInteger(y)) {
+    return null;
+  }
+
+  if (x <= 0 || y <= 0 || x === y) {
+    return null;
+  }
+
   if (x < y) {
     return {
-      countryA: x,
-      countryB: y
+      country_a_id: x,
+      country_b_id: y
     };
   }
 
   return {
-    countryA: y,
-    countryB: x
+    country_a_id: y,
+    country_b_id: x
   };
 }
 
+async function getRelation(env, countryA, countryB) {
+  const pair = normalizePair(countryA, countryB);
 
-async function getRelation(
-  env,
-  countryAId,
-  countryBId
-) {
-  const pair =
-    normalizePair(
-      countryAId,
-      countryBId
-    );
+  if (!pair) {
+    return null;
+  }
 
   return await env.DB.prepare(`
     SELECT
-      d.id,
-      d.country_a_id,
-      d.country_b_id,
-      d.relation,
-      d.tension,
-      d.created_at,
-      d.updated_at,
-
-      ca.name AS country_a_name,
-      ca.code AS country_a_code,
-      ca.flag AS country_a_flag,
-
-      cb.name AS country_b_name,
-      cb.code AS country_b_code,
-      cb.flag AS country_b_flag
-
-    FROM tw_diplomacy d
-
-    JOIN countries ca
-      ON ca.id = d.country_a_id
-
-    JOIN countries cb
-      ON cb.id = d.country_b_id
-
-    WHERE d.country_a_id = ?
-      AND d.country_b_id = ?
-
+      id,
+      country_a_id,
+      country_b_id,
+      relation,
+      tension,
+      created_at,
+      updated_at
+    FROM tw_diplomacy
+    WHERE country_a_id = ?
+      AND country_b_id = ?
     LIMIT 1
   `)
     .bind(
-      pair.countryA,
-      pair.countryB
+      pair.country_a_id,
+      pair.country_b_id
     )
     .first();
 }
 
+async function ensureRelation(env, countryA, countryB) {
+  const pair = normalizePair(countryA, countryB);
 
-async function ensureRelation(
-  env,
-  countryAId,
-  countryBId
-) {
-  const pair =
-    normalizePair(
-      countryAId,
-      countryBId
-    );
+  if (!pair) {
+    return null;
+  }
 
-  let relation =
-    await getRelation(
-      env,
-      pair.countryA,
-      pair.countryB
-    );
+  let relation = await getRelation(
+    env,
+    pair.country_a_id,
+    pair.country_b_id
+  );
 
   if (relation) {
     return relation;
   }
 
   await env.DB.prepare(`
-    INSERT OR IGNORE INTO tw_diplomacy (
+    INSERT INTO tw_diplomacy (
       country_a_id,
       country_b_id,
       relation,
@@ -210,107 +158,200 @@ async function ensureRelation(
     VALUES (?, ?, 'NEUTRAL', 0)
   `)
     .bind(
-      pair.countryA,
-      pair.countryB
+      pair.country_a_id,
+      pair.country_b_id
     )
     .run();
 
-  relation =
-    await getRelation(
-      env,
-      pair.countryA,
-      pair.countryB
-    );
-
-  return relation;
+  return await getRelation(
+    env,
+    pair.country_a_id,
+    pair.country_b_id
+  );
 }
 
+function clamp(value, min, max) {
+  return Math.max(
+    min,
+    Math.min(max, value)
+  );
+}
 
-/*
-=========================================================
-NEWS
-=========================================================
-*/
+function relationName(relation) {
+  return RELATION_NAMES[relation] || relation;
+}
+
+function tensionLevel(tension) {
+  if (tension >= 90) {
+    return "CRITICAL";
+  }
+
+  if (tension >= 70) {
+    return "HIGH";
+  }
+
+  if (tension >= 40) {
+    return "MEDIUM";
+  }
+
+  return "LOW";
+}
 
 async function createNews(
   env,
   title,
-  content
+  content,
+  category = "DIPLOMACY"
 ) {
   try {
     await env.DB.prepare(`
       INSERT INTO tw_news (
         title,
         content,
-        image_url,
+        category,
         active
       )
-      VALUES (?, ?, '', 1)
+      VALUES (?, ?, ?, 1)
     `)
       .bind(
         title,
-        content
+        content,
+        category
       )
       .run();
+
+    return true;
   } catch (e) {
     console.log(
-      JSON.stringify({
-        type: "DIPLOMACY_NEWS_ERROR",
-        error: String(e)
-      })
+      "NEWS INSERT ERROR:",
+      String(e)
+    );
+
+    return false;
+  }
+}
+
+async function createDiplomacyNews(
+  env,
+  countryA,
+  countryB,
+  oldRelation,
+  newRelation,
+  oldTension,
+  newTension
+) {
+  const nameA = countryA.name;
+  const nameB = countryB.name;
+
+  if (oldRelation !== newRelation) {
+    const title =
+      `روابط ${nameA} و ${nameB} تغییر کرد`;
+
+    const content =
+      `روابط دیپلماتیک میان ${nameA} و ${nameB} از ` +
+      `${relationName(oldRelation)} به ` +
+      `${relationName(newRelation)} تغییر یافت. ` +
+      `سطح تنش اکنون ${newTension} از 100 است.`;
+
+    await createNews(
+      env,
+      title,
+      content,
+      "DIPLOMACY"
+    );
+  }
+
+  if (oldTension !== newTension) {
+    const difference =
+      newTension - oldTension;
+
+    let direction = "";
+
+    if (difference > 0) {
+      direction = "افزایش یافت";
+    } else {
+      direction = "کاهش یافت";
+    }
+
+    const title =
+      `تنش میان ${nameA} و ${nameB} ${direction}`;
+
+    const content =
+      `سطح تنش میان ${nameA} و ${nameB} ` +
+      `${Math.abs(difference)} واحد ` +
+      `${direction}. ` +
+      `سطح فعلی تنش: ${newTension} از 100.`;
+
+    await createNews(
+      env,
+      title,
+      content,
+      "DIPLOMACY"
+    );
+  }
+
+  if (
+    oldTension < 70 &&
+    newTension >= 70
+  ) {
+    await createNews(
+      env,
+      `تنش میان ${nameA} و ${nameB} شدید شد`,
+      `تنش میان ${nameA} و ${nameB} ` +
+      `به ${newTension} از 100 رسید. ` +
+      `وضعیت روابط دو کشور اکنون خطرناک است.`,
+      "DIPLOMACY"
+    );
+  }
+
+  if (
+    oldTension < 90 &&
+    newTension >= 90
+  ) {
+    await createNews(
+      env,
+      `بحران دیپلماتیک میان ${nameA} و ${nameB}`,
+      `تنش میان ${nameA} و ${nameB} ` +
+      `به سطح بحرانی ${newTension} از 100 رسیده است.`,
+      "DIPLOMACY"
     );
   }
 }
 
-
-/*
-=========================================================
-RELATION DISPLAY
-=========================================================
-*/
-
-function relationName(relation) {
-  switch (relation) {
-    case RELATIONS.FRIENDLY:
-      return "دوستانه";
-
-    case RELATIONS.NON_AGGRESSION:
-      return "پیمان عدم تجاوز";
-
-    case RELATIONS.ALLIANCE:
-      return "اتحاد";
-
-    case RELATIONS.HOSTILE:
-      return "خصمانه";
-
-    default:
-      return "خنثی";
-  }
+function validRelation(value) {
+  return Object.values(
+    RELATIONS
+  ).includes(value);
 }
-
-
-/*
-=========================================================
-LIST DIPLOMACY
-=========================================================
-GET /api/diplomacy
-=========================================================
-*/
 
 async function listDiplomacy(
   request,
-  env,
-  player
+  env
 ) {
-  if (!player.country_id) {
-    return json({
-      success: true,
-      has_country: false,
-      relations: []
-    });
+  const player =
+    await getPlayer(request, env);
+
+  if (!player) {
+    return J(
+      {
+        success: false,
+        error: "Unauthorized"
+      },
+      401
+    );
   }
 
-  const result =
+  if (!player.country_id) {
+    return J(
+      {
+        success: false,
+        error: "Country not selected"
+      },
+      400
+    );
+  }
+
+  const rows =
     await env.DB.prepare(`
       SELECT
         d.id,
@@ -321,29 +362,13 @@ async function listDiplomacy(
         d.created_at,
         d.updated_at,
 
-        CASE
-          WHEN d.country_a_id = ?
-          THEN d.country_b_id
-          ELSE d.country_a_id
-        END AS other_country_id,
+        ca.name AS country_a_name,
+        ca.code AS country_a_code,
+        ca.flag AS country_a_flag,
 
-        CASE
-          WHEN d.country_a_id = ?
-          THEN cb.name
-          ELSE ca.name
-        END AS other_country_name,
-
-        CASE
-          WHEN d.country_a_id = ?
-          THEN cb.code
-          ELSE ca.code
-        END AS other_country_code,
-
-        CASE
-          WHEN d.country_a_id = ?
-          THEN cb.flag
-          ELSE ca.flag
-        END AS other_country_flag
+        cb.name AS country_b_name,
+        cb.code AS country_b_code,
+        cb.flag AS country_b_flag
 
       FROM tw_diplomacy d
 
@@ -358,424 +383,164 @@ async function listDiplomacy(
         OR
         d.country_b_id = ?
 
-      ORDER BY
-        d.tension DESC,
-        d.updated_at DESC
+      ORDER BY d.tension DESC, d.updated_at DESC
     `)
       .bind(
-        player.country_id,
-        player.country_id,
-        player.country_id,
-        player.country_id,
         player.country_id,
         player.country_id
       )
       .all();
 
-  return json({
+  return J({
     success: true,
-    has_country: true,
     country_id: player.country_id,
-    relations: result.results || []
+    relations: rows.results || []
   });
 }
 
-
-/*
-=========================================================
-GET COUNTRY RELATION
-=========================================================
-GET /api/diplomacy/:country_id
-=========================================================
-*/
-
-async function countryDiplomacy(
+async function getDiplomacy(
   request,
   env,
-  player,
-  targetCountryId
+  countryId
 ) {
-  const target =
-    Number(targetCountryId);
+  const player =
+    await getPlayer(request, env);
 
-  if (!target) {
-    return json({
-      success: false,
-      error: "country_id_required"
-    }, 400);
+  if (!player) {
+    return J(
+      {
+        success: false,
+        error: "Unauthorized"
+      },
+      401
+    );
+  }
+
+  const targetId =
+    Number(countryId);
+
+  if (
+    !Number.isInteger(targetId) ||
+    targetId <= 0
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid country_id"
+      },
+      400
+    );
   }
 
   if (!player.country_id) {
-    return json({
-      success: false,
-      error: "player_country_required"
-    }, 400);
+    return J(
+      {
+        success: false,
+        error: "Country not selected"
+      },
+      400
+    );
   }
 
   if (
-    Number(player.country_id) === target
+    targetId ===
+    Number(player.country_id)
   ) {
-    return json({
-      success: false,
-      error: "cannot_have_diplomacy_with_self"
-    }, 400);
+    return J(
+      {
+        success: false,
+        error: "Cannot create diplomacy with your own country"
+      },
+      400
+    );
   }
 
-  const country =
+  const target =
     await getCountry(
       env,
-      target
+      targetId
     );
 
-  if (!country) {
-    return json({
-      success: false,
-      error: "country_not_found"
-    }, 404);
+  if (!target) {
+    return J(
+      {
+        success: false,
+        error: "Country not found"
+      },
+      404
+    );
   }
 
   const relation =
     await ensureRelation(
       env,
       player.country_id,
-      target
+      targetId
     );
 
-  return json({
+  return J({
     success: true,
-    country,
-    relation
+
+    your_country:
+      await getCountry(
+        env,
+        player.country_id
+      ),
+
+    target_country:
+      target,
+
+    diplomacy:
+      relation
   });
 }
 
-
-/*
-=========================================================
-SET RELATION
-=========================================================
-POST /api/diplomacy/set-relation
-=========================================================
-*/
-
-async function setRelation(
+async function propose(
   request,
-  env,
-  player
+  env
 ) {
+  const player =
+    await getPlayer(request, env);
+
+  if (!player) {
+    return J(
+      {
+        success: false,
+        error: "Unauthorized"
+      },
+      401
+    );
+  }
+
   if (!player.country_id) {
-    return json({
-      success: false,
-      error: "player_country_required"
-    }, 400);
-  }
-
-  const body =
-    await readJson(request);
-
-  const targetCountryId =
-    Number(body.country_id || 0);
-
-  const relation =
-    String(
-      body.relation || ""
-    )
-      .trim()
-      .toUpperCase();
-
-  if (!targetCountryId) {
-    return json({
-      success: false,
-      error: "country_id_required"
-    }, 400);
-  }
-
-  if (
-    Number(player.country_id) ===
-    targetCountryId
-  ) {
-    return json({
-      success: false,
-      error: "cannot_change_relation_with_self"
-    }, 400);
-  }
-
-  if (!RELATIONS[relation]) {
-    return json({
-      success: false,
-      error: "invalid_relation",
-      allowed_relations: Object.values(RELATIONS)
-    }, 400);
-  }
-
-  const target =
-    await getCountry(
-      env,
-      targetCountryId
+    return J(
+      {
+        success: false,
+        error: "Country not selected"
+      },
+      400
     );
-
-  if (!target) {
-    return json({
-      success: false,
-      error: "country_not_found"
-    }, 404);
   }
 
-  const pair =
-    normalizePair(
-      player.country_id,
-      targetCountryId
+  let body;
+
+  try {
+    body =
+      await request.json();
+  } catch {
+    return J(
+      {
+        success: false,
+        error: "Invalid JSON"
+      },
+      400
     );
-
-  const oldRelation =
-    await getRelation(
-      env,
-      pair.countryA,
-      pair.countryB
-    );
-
-  const previous =
-    oldRelation
-      ? oldRelation.relation
-      : RELATIONS.NEUTRAL;
-
-  /*
-    WAR is NOT created here.
-
-    Hostile is the highest diplomatic
-    relation before actual war.
-  */
-
-  if (
-    previous === relation
-  ) {
-    return json({
-      success: true,
-      changed: false,
-      relation: oldRelation
-    });
   }
 
-  let oldTension =
+  const targetId =
     Number(
-      oldRelation?.tension || 0
-    );
-
-  let newTension =
-    oldTension;
-
-  if (relation === RELATIONS.NEUTRAL) {
-    newTension = Math.max(
-      0,
-      oldTension - 20
-    );
-  }
-
-  if (relation === RELATIONS.FRIENDLY) {
-    newTension = Math.max(
-      0,
-      oldTension - 10
-    );
-  }
-
-  if (relation === RELATIONS.NON_AGGRESSION) {
-    newTension = Math.max(
-      0,
-      oldTension - 5
-    );
-  }
-
-  if (relation === RELATIONS.ALLIANCE) {
-    newTension = Math.max(
-      0,
-      oldTension - 15
-    );
-  }
-
-  if (relation === RELATIONS.HOSTILE) {
-    newTension = Math.min(
-      100,
-      oldTension + 30
-    );
-  }
-
-  await env.DB.prepare(`
-    INSERT INTO tw_diplomacy (
-      country_a_id,
-      country_b_id,
-      relation,
-      tension
-    )
-    VALUES (?, ?, ?, ?)
-
-    ON CONFLICT(country_a_id, country_b_id)
-    DO UPDATE SET
-      relation = excluded.relation,
-      tension = excluded.tension,
-      updated_at = CURRENT_TIMESTAMP
-  `)
-    .bind(
-      pair.countryA,
-      pair.countryB,
-      relation,
-      newTension
-    )
-    .run();
-
-  const updated =
-    await getRelation(
-      env,
-      pair.countryA,
-      pair.countryB
-    );
-
-  const playerCountry =
-    await getCountry(
-      env,
-      player.country_id
-    );
-
-  if (playerCountry) {
-    const title =
-      `روابط دیپلماتیک ${playerCountry.name} و ${target.name}`;
-
-    const content =
-      `${playerCountry.flag || ""} ${playerCountry.name} و ${target.flag || ""} ${target.name} اکنون در وضعیت ${relationName(relation)} قرار دارند.`;
-
-    await createNews(
-      env,
-      title,
-      content
-    );
-  }
-
-  return json({
-    success: true,
-    changed: true,
-    previous_relation: previous,
-    relation: updated
-  });
-}
-
-
-/*
-=========================================================
-PROPOSE RELATION
-=========================================================
-POST /api/diplomacy/propose
-=========================================================
-*/
-
-async function proposeRelation(
-  request,
-  env,
-  player
-) {
-  if (!player.country_id) {
-    return json({
-      success: false,
-      error: "player_country_required"
-    }, 400);
-  }
-
-  const body =
-    await readJson(request);
-
-  const targetCountryId =
-    Number(body.country_id || 0);
-
-  const relation =
-    String(
-      body.relation || ""
-    )
-      .trim()
-      .toUpperCase();
-
-  if (!targetCountryId) {
-    return json({
-      success: false,
-      error: "country_id_required"
-    }, 400);
-  }
-
-  if (
-    Number(player.country_id) ===
-    targetCountryId
-  ) {
-    return json({
-      success: false,
-      error: "cannot_propose_to_self"
-    }, 400);
-  }
-
-  if (!RELATIONS[relation]) {
-    return json({
-      success: false,
-      error: "invalid_relation",
-      allowed_relations: Object.values(RELATIONS)
-    }, 400);
-  }
-
-  const target =
-    await getCountry(
-      env,
-      targetCountryId
-    );
-
-  if (!target) {
-    return json({
-      success: false,
-      error: "country_not_found"
-    }, 404);
-  }
-
-  const current =
-    await getRelation(
-      env,
-      player.country_id,
-      targetCountryId
-    );
-
-  return json({
-    success: true,
-    proposal: {
-      from_country_id: player.country_id,
-      to_country_id: targetCountryId,
-      requested_relation: relation,
-      current_relation:
-        current?.relation ||
-        RELATIONS.NEUTRAL,
-      status: "PENDING"
-    }
-  }, 201);
-}
-
-
-/*
-=========================================================
-RESPOND TO PROPOSAL
-=========================================================
-POST /api/diplomacy/respond
-=========================================================
-*/
-
-async function respondToProposal(
-  request,
-  env,
-  player
-) {
-  if (!player.country_id) {
-    return json({
-      success: false,
-      error: "player_country_required"
-    }, 400);
-  }
-
-  const body =
-    await readJson(request);
-
-  const sourceCountryId =
-    Number(
-      body.country_id || 0
+      body.country_id ??
+      body.target_country_id
     );
 
   const requestedRelation =
@@ -785,246 +550,678 @@ async function respondToProposal(
       .trim()
       .toUpperCase();
 
-  const accepted =
-    body.accepted === true ||
-    body.accepted === 1 ||
-    body.accepted === "true";
-
-  if (!sourceCountryId) {
-    return json({
-      success: false,
-      error: "country_id_required"
-    }, 400);
-  }
-
-  if (!RELATIONS[requestedRelation]) {
-    return json({
-      success: false,
-      error: "invalid_relation"
-    }, 400);
+  if (
+    !Number.isInteger(targetId) ||
+    targetId <= 0
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid country_id"
+      },
+      400
+    );
   }
 
   if (
-    Number(sourceCountryId) ===
+    targetId ===
     Number(player.country_id)
   ) {
-    return json({
-      success: false,
-      error: "invalid_source_country"
-    }, 400);
+    return J(
+      {
+        success: false,
+        error: "Cannot propose diplomacy to your own country"
+      },
+      400
+    );
   }
 
-  const sourceCountry =
+  if (
+    !validRelation(
+      requestedRelation
+    )
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid relation",
+        allowed: Object.values(
+          RELATIONS
+        )
+      },
+      400
+    );
+  }
+
+  const target =
     await getCountry(
       env,
-      sourceCountryId
+      targetId
     );
 
-  if (!sourceCountry) {
-    return json({
-      success: false,
-      error: "country_not_found"
-    }, 404);
+  if (!target) {
+    return J(
+      {
+        success: false,
+        error: "Country not found"
+      },
+      404
+    );
   }
 
-  if (!accepted) {
-    return json({
+  const current =
+    await ensureRelation(
+      env,
+      player.country_id,
+      targetId
+    );
+
+  return J({
+    success: true,
+    pending: true,
+
+    message:
+      `Diplomatic proposal sent to ${target.name}`,
+
+    from_country:
+      await getCountry(
+        env,
+        player.country_id
+      ),
+
+    to_country:
+      target,
+
+    current_relation:
+      current.relation,
+
+    proposed_relation:
+      requestedRelation,
+
+    proposed_relation_name:
+      relationName(
+        requestedRelation
+      )
+  });
+}
+
+async function respond(
+  request,
+  env
+) {
+  const player =
+    await getPlayer(request, env);
+
+  if (!player) {
+    return J(
+      {
+        success: false,
+        error: "Unauthorized"
+      },
+      401
+    );
+  }
+
+  if (!player.country_id) {
+    return J(
+      {
+        success: false,
+        error: "Country not selected"
+      },
+      400
+    );
+  }
+
+  let body;
+
+  try {
+    body =
+      await request.json();
+  } catch {
+    return J(
+      {
+        success: false,
+        error: "Invalid JSON"
+      },
+      400
+    );
+  }
+
+  const targetId =
+    Number(
+      body.country_id ??
+      body.target_country_id
+    );
+
+  const accept =
+    body.accept === true ||
+    body.accept === 1 ||
+    body.accept === "true";
+
+  const requestedRelation =
+    String(
+      body.relation || ""
+    )
+      .trim()
+      .toUpperCase();
+
+  if (
+    !Number.isInteger(targetId) ||
+    targetId <= 0
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid country_id"
+      },
+      400
+    );
+  }
+
+  if (
+    targetId ===
+    Number(player.country_id)
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid target country"
+      },
+      400
+    );
+  }
+
+  const target =
+    await getCountry(
+      env,
+      targetId
+    );
+
+  if (!target) {
+    return J(
+      {
+        success: false,
+        error: "Country not found"
+      },
+      404
+    );
+  }
+
+  if (!accept) {
+    await createNews(
+      env,
+      `پیشنهاد دیپلماتیک ${target.name} رد شد`,
+      `کشور ${target.name} پیشنهاد دیپلماتیک ارائه‌شده را رد کرد.`,
+      "DIPLOMACY"
+    );
+
+    return J({
       success: true,
       accepted: false,
-      status: "REJECTED"
+      message: "Diplomatic proposal rejected"
     });
+  }
+
+  if (
+    !validRelation(
+      requestedRelation
+    )
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid relation",
+        allowed: Object.values(
+          RELATIONS
+        )
+      },
+      400
+    );
+  }
+
+  return await updateRelation(
+    env,
+    player.country_id,
+    targetId,
+    requestedRelation,
+    null
+  );
+}
+
+async function updateRelation(
+  env,
+  countryAId,
+  countryBId,
+  newRelation,
+  requestedTension
+) {
+  const countryA =
+    await getCountry(
+      env,
+      countryAId
+    );
+
+  const countryB =
+    await getCountry(
+      env,
+      countryBId
+    );
+
+  if (!countryA || !countryB) {
+    return J(
+      {
+        success: false,
+        error: "Country not found"
+      },
+      404
+    );
+  }
+
+  const current =
+    await ensureRelation(
+      env,
+      countryAId,
+      countryBId
+    );
+
+  const oldRelation =
+    current.relation;
+
+  const oldTension =
+    Number(current.tension || 0);
+
+  let newTension =
+    oldTension;
+
+  if (
+    requestedTension !== null &&
+    requestedTension !== undefined
+  ) {
+    newTension =
+      clamp(
+        Number(requestedTension),
+        0,
+        100
+      );
+  } else {
+    if (
+      newRelation ===
+      RELATIONS.HOSTILE
+    ) {
+      newTension =
+        clamp(
+          oldTension + 30,
+          0,
+          100
+        );
+    }
+
+    if (
+      newRelation ===
+      RELATIONS.FRIENDLY
+    ) {
+      newTension =
+        clamp(
+          oldTension - 20,
+          0,
+          100
+        );
+    }
+
+    if (
+      newRelation ===
+      RELATIONS.NON_AGGRESSION
+    ) {
+      newTension =
+        clamp(
+          oldTension - 30,
+          0,
+          100
+        );
+    }
+
+    if (
+      newRelation ===
+      RELATIONS.ALLIANCE
+    ) {
+      newTension =
+        clamp(
+          oldTension - 40,
+          0,
+          100
+        );
+    }
+
+    if (
+      newRelation ===
+      RELATIONS.NEUTRAL
+    ) {
+      newTension =
+        clamp(
+          oldTension - 5,
+          0,
+          100
+        );
+    }
   }
 
   const pair =
     normalizePair(
-      sourceCountryId,
-      player.country_id
+      countryAId,
+      countryBId
     );
 
-  let tension = 0;
-
-  if (
-    requestedRelation ===
-    RELATIONS.HOSTILE
-  ) {
-    tension = 80;
-  }
-
   await env.DB.prepare(`
-    INSERT INTO tw_diplomacy (
-      country_a_id,
-      country_b_id,
-      relation,
-      tension
-    )
-    VALUES (?, ?, ?, ?)
-
-    ON CONFLICT(country_a_id, country_b_id)
-    DO UPDATE SET
-      relation = excluded.relation,
-      tension = excluded.tension,
+    UPDATE tw_diplomacy
+    SET
+      relation = ?,
+      tension = ?,
       updated_at = CURRENT_TIMESTAMP
+    WHERE country_a_id = ?
+      AND country_b_id = ?
   `)
     .bind(
-      pair.countryA,
-      pair.countryB,
-      requestedRelation,
-      tension
+      newRelation,
+      newTension,
+      pair.country_a_id,
+      pair.country_b_id
     )
     .run();
 
-  const relation =
-    await getRelation(
-      env,
-      pair.countryA,
-      pair.countryB
-    );
-
-  const myCountry =
-    await getCountry(
-      env,
-      player.country_id
-    );
-
-  await createNews(
+  await createDiplomacyNews(
     env,
-    `توافق دیپلماتیک جدید`,
-    `${sourceCountry.flag || ""} ${sourceCountry.name} و ${myCountry?.flag || ""} ${myCountry?.name || "کشور"} اکنون در وضعیت ${relationName(requestedRelation)} قرار دارند.`
+    countryA,
+    countryB,
+    oldRelation,
+    newRelation,
+    oldTension,
+    newTension
   );
 
-  return json({
+  const updated =
+    await getRelation(
+      env,
+      countryAId,
+      countryBId
+    );
+
+  return J({
     success: true,
-    accepted: true,
-    relation
+
+    message:
+      "Diplomatic relation updated",
+
+    country_a:
+      countryA,
+
+    country_b:
+      countryB,
+
+    previous: {
+      relation: oldRelation,
+      tension: oldTension
+    },
+
+    current: {
+      relation: newRelation,
+      relation_name:
+        relationName(newRelation),
+      tension: newTension,
+      tension_level:
+        tensionLevel(newTension)
+    },
+
+    diplomacy:
+      updated
   });
 }
 
+async function setRelation(
+  request,
+  env
+) {
+  const player =
+    await getPlayer(request, env);
 
-/*
-=========================================================
-MAIN HANDLER
-=========================================================
-*/
+  if (!player) {
+    return J(
+      {
+        success: false,
+        error: "Unauthorized"
+      },
+      401
+    );
+  }
+
+  if (!player.country_id) {
+    return J(
+      {
+        success: false,
+        error: "Country not selected"
+      },
+      400
+    );
+  }
+
+  let body;
+
+  try {
+    body =
+      await request.json();
+  } catch {
+    return J(
+      {
+        success: false,
+        error: "Invalid JSON"
+      },
+      400
+    );
+  }
+
+  const targetId =
+    Number(
+      body.country_id ??
+      body.target_country_id
+    );
+
+  const newRelation =
+    String(
+      body.relation || ""
+    )
+      .trim()
+      .toUpperCase();
+
+  let requestedTension =
+    body.tension;
+
+  if (
+    requestedTension ===
+    undefined ||
+    requestedTension ===
+    null ||
+    requestedTension === ""
+  ) {
+    requestedTension = null;
+  }
+
+  if (
+    !Number.isInteger(targetId) ||
+    targetId <= 0
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid country_id"
+      },
+      400
+    );
+  }
+
+  if (
+    targetId ===
+    Number(player.country_id)
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Cannot set diplomacy with your own country"
+      },
+      400
+    );
+  }
+
+  if (
+    !validRelation(
+      newRelation
+    )
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid relation",
+        allowed: Object.values(
+          RELATIONS
+        )
+      },
+      400
+    );
+  }
+
+  if (
+    requestedTension !== null &&
+    (
+      !Number.isFinite(
+        Number(requestedTension)
+      )
+    )
+  ) {
+    return J(
+      {
+        success: false,
+        error: "Invalid tension"
+      },
+      400
+    );
+  }
+
+  return await updateRelation(
+    env,
+    player.country_id,
+    targetId,
+    newRelation,
+    requestedTension
+  );
+}
 
 export async function diplomacy(
   request,
   env
 ) {
-  const url =
-    new URL(request.url);
+  try {
+    const url =
+      new URL(request.url);
 
-  const path =
-    url.pathname.replace(
-      /\/+$/,
-      ""
-    ) || "/";
+    const path =
+      url.pathname;
 
-  const method =
-    request.method.toUpperCase();
+    if (
+      !path.startsWith(
+        "/api/diplomacy"
+      )
+    ) {
+      return J(
+        {
+          success: false,
+          error: "Invalid diplomacy route"
+        },
+        404
+      );
+    }
 
-  /*
-  PUBLIC:
-  GET /api/diplomacy
-  هنوز اطلاعات خصوصی نیست؛
-  ولی برای لیست کشورها نیاز به لاگین داریم.
-  */
+    if (
+      request.method === "GET" &&
+      path === "/api/diplomacy"
+    ) {
+      return await listDiplomacy(
+        request,
+        env
+      );
+    }
 
-  const player =
-    await getPlayer(
-      request,
-      env
+    if (
+      request.method === "GET" &&
+      path.startsWith(
+        "/api/diplomacy/"
+      )
+    ) {
+      const parts =
+        path.split("/")
+          .filter(Boolean);
+
+      const countryId =
+        parts[2];
+
+      if (countryId) {
+        return await getDiplomacy(
+          request,
+          env,
+          countryId
+        );
+      }
+    }
+
+    if (
+      request.method === "POST" &&
+      path ===
+        "/api/diplomacy/propose"
+    ) {
+      return await propose(
+        request,
+        env
+      );
+    }
+
+    if (
+      request.method === "POST" &&
+      path ===
+        "/api/diplomacy/respond"
+    ) {
+      return await respond(
+        request,
+        env
+      );
+    }
+
+    if (
+      request.method === "POST" &&
+      path ===
+        "/api/diplomacy/set-relation"
+    ) {
+      return await setRelation(
+        request,
+        env
+      );
+    }
+
+    return J(
+      {
+        success: false,
+        error: "Diplomacy endpoint not found"
+      },
+      404
+    );
+  } catch (e) {
+    console.log(
+      "DIPLOMACY ERROR:",
+      String(e)
     );
 
-  if (!player) {
-    return json({
-      success: false,
-      error: "unauthorized"
-    }, 401);
-  }
-
-  /*
-  GET /api/diplomacy
-  */
-
-  if (
-    method === "GET" &&
-    path === "/api/diplomacy"
-  ) {
-    return await listDiplomacy(
-      request,
-      env,
-      player
-    );
-  }
-
-  /*
-  GET /api/diplomacy/:country_id
-  */
-
-  let match =
-    path.match(
-      /^\/api\/diplomacy\/(\d+)$/
-    );
-
-  if (
-    method === "GET" &&
-    match
-  ) {
-    return await countryDiplomacy(
-      request,
-      env,
-      player,
-      Number(match[1])
-    );
-  }
-
-  /*
-  POST /api/diplomacy/propose
-  */
-
-  if (
-    method === "POST" &&
-    path === "/api/diplomacy/propose"
-  ) {
-    return await proposeRelation(
-      request,
-      env,
-      player
-    );
-  }
-
-  /*
-  POST /api/diplomacy/respond
-  */
-
-  if (
-    method === "POST" &&
-    path === "/api/diplomacy/respond"
-  ) {
-    return await respondToProposal(
-      request,
-      env,
-      player
-    );
-  }
-
-  /*
-  POST /api/diplomacy/set-relation
-  */
-
-  if (
-    method === "POST" &&
-    path === "/api/diplomacy/set-relation"
-  ) {
-    return await setRelation(
-      request,
-      env,
-      player
+    return J(
+      {
+        success: false,
+        error: String(e)
+      },
+      500
     );
   }
-
-  return json({
-    success: false,
-    error: "diplomacy_endpoint_not_found"
-  }, 404);
-                              }
+    }

@@ -29,6 +29,65 @@ const jsonFetch=async(url,opt={})=>{
  }catch{return null}
 };
 
+async function SAVE_PLAYER_SESSION(env, tokenValue, player) {
+  try {
+    if (!env.DB || !tokenValue || !player) return false;
+
+    const info = await env.DB
+      .prepare("PRAGMA table_info(player_sessions)")
+      .all();
+
+    const cols = (info.results || [])
+      .map(x => x.name)
+      .filter(Boolean);
+
+    if (!cols.length) return false;
+
+    const data = {};
+
+    if (cols.includes("token")) data.token = tokenValue;
+    if (cols.includes("session_token")) data.session_token = tokenValue;
+    if (cols.includes("access_token")) data.access_token = tokenValue;
+
+    if (cols.includes("player_id")) {
+      data.player_id = Number(player.id);
+    }
+
+    if (cols.includes("telegram_id")) {
+      data.telegram_id = String(player.telegram_id || "");
+    }
+
+    if (cols.includes("created_at")) {
+      data.created_at = new Date().toISOString();
+    }
+
+    if (cols.includes("last_login")) {
+      data.last_login = new Date().toISOString();
+    }
+
+    const keys = Object.keys(data);
+
+    if (!keys.length) return false;
+
+    const placeholders = keys.map(() => "?").join(",");
+
+    const values = keys.map(k => data[k]);
+
+    await env.DB
+      .prepare(
+        `INSERT INTO player_sessions (${keys.join(",")})
+         VALUES (${placeholders})`
+      )
+      .bind(...values)
+      .run();
+
+    return true;
+  } catch (e) {
+    console.log("SAVE_PLAYER_SESSION:", String(e));
+    return false;
+  }
+}
+
 async function AUTH_START(request,env){
  try{
   if(!env.AUTH_KV)return J({success:false,error:"AUTH_KV not configured"},500);
@@ -71,11 +130,28 @@ async function AUTH_STATUS(request,env){
    await env.DB.prepare("UPDATE players SET username=?,last_login=CURRENT_TIMESTAMP WHERE telegram_id=?").bind(username,telegramId).run();
   }
   const t=token();
-  await env.AUTH_KV.put(`session:${t}`,JSON.stringify({
-   player_id:player.id,
-   telegram_id:telegramId,
-   username
-  }),{expirationTtl:2592000});
+
+const sessionData={
+ player_id:player.id,
+ telegram_id:telegramId,
+ username,
+ created_at:Date.now()
+};
+
+await env.AUTH_KV.put(
+ `session:${t}`,
+ JSON.stringify(sessionData),
+ {expirationTtl:2592000}
+);
+
+await SAVE_PLAYER_SESSION(
+ env,
+ t,
+ {
+  id:player.id,
+  telegram_id:telegramId
+ }
+);
   await env.AUTH_KV.delete(`challenge:${challenge}`);
   return J({
    success:true,

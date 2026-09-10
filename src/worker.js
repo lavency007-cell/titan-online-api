@@ -301,12 +301,11 @@ const worker={
    if(p==="/api/auth/status"&&method==="GET")return AUTH_STATUS(request,env);
    if(p==="/api/auth/verify"&&method==="POST")return AUTH_VERIFY(request,env);
 
-   if(p==="/api/telegram/webhook"&&method==="POST"){
-    const cloned=request.clone();
-    let result;
-    try{result=await TELEGRAM_WEBHOOK(request,env)}catch(e){result=J({success:false,error:String(e)},500)}
-    try{await adminTelegramWebhook(cloned,env)}catch{}
-    return result;
+   if(method==="POST"&&p==="/api/telegram/webhook"){
+const cloned=request.clone();
+try{await TELEGRAM_WEBHOOK(request,env);}catch(e){}
+try{await adminTelegramWebhook(cloned,env);}catch(e){}
+return J({ok:true},200);
    }
 
    if(p.startsWith("/api/admin/")||p==="/api/admin"){

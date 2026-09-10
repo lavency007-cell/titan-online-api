@@ -20,17 +20,118 @@ function token(req){
 }
 
 async function player(req,env){
+async function player(req,env){
   const t=token(req);
+
   if(!t)return null;
+
+  /*
+   * اول AUTH_KV را بررسی می‌کنیم.
+   * LoginActivity توکن را اینجا دریافت می‌کند.
+   */
   try{
-    return await env.DB.prepare(`
-      SELECT p.* FROM player_sessions s
-      JOIN players p ON p.id=s.player_id
-      WHERE s.token=? LIMIT 1
-    `).bind(t).first();
-  }catch{
-    return null;
+    if(env.AUTH_KV){
+
+      const raw=
+        await env.AUTH_KV.get(`session:${t}`);
+
+      if(raw){
+
+        const s=JSON.parse(raw);
+
+        if(s?.player_id){
+
+          const p=
+            await env.DB.prepare(
+              "SELECT * FROM players WHERE id=? LIMIT 1"
+            )
+            .bind(Number(s.player_id))
+            .first();
+
+          if(p)return p;
+        }
+      }
+    }
+  }catch(e){
+    console.log(
+      "AUTH_KV PLAYER:",
+      String(e?.message||e)
+    );
   }
+
+  /*
+   * سپس player_sessions را بررسی می‌کنیم
+   * تا Sessionهای قبلی هم همچنان کار کنند.
+   */
+  try{
+
+    const info=
+      await env.DB
+        .prepare(
+          "PRAGMA table_info(player_sessions)"
+        )
+        .all();
+
+    const cols=
+      (info.results||[])
+        .map(x=>String(x.name));
+
+    if(cols.includes("token")){
+
+      const p=
+        await env.DB.prepare(`
+          SELECT p.*
+          FROM player_sessions s
+          JOIN players p ON p.id=s.player_id
+          WHERE s.token=?
+          LIMIT 1
+        `)
+        .bind(t)
+        .first();
+
+      if(p)return p;
+    }
+
+    if(cols.includes("session_token")){
+
+      const p=
+        await env.DB.prepare(`
+          SELECT p.*
+          FROM player_sessions s
+          JOIN players p ON p.id=s.player_id
+          WHERE s.session_token=?
+          LIMIT 1
+        `)
+        .bind(t)
+        .first();
+
+      if(p)return p;
+    }
+
+    if(cols.includes("access_token")){
+
+      const p=
+        await env.DB.prepare(`
+          SELECT p.*
+          FROM player_sessions s
+          JOIN players p ON p.id=s.player_id
+          WHERE s.access_token=?
+          LIMIT 1
+        `)
+        .bind(t)
+        .first();
+
+      if(p)return p;
+    }
+
+  }catch(e){
+    console.log(
+      "PLAYER_SESSIONS PLAYER:",
+      String(e?.message||e)
+    );
+  }
+
+  return null;
 }
 
 async function columns(env,table){

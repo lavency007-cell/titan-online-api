@@ -1200,28 +1200,27 @@ async function joinWar(
       attackerAllianceId
     ),
 
-    env.DB.prepare(`
-      INSERT INTO tw_war_participants(
-        war_id,
-        country_id,
-        alliance_id,
-        side,
-        status,
-        joined_at
-      )
-      VALUES(
-        ?,
-        ?,
-        NULL,
-        'DEFENDER',
-        'ACCEPTED',
-        CURRENT_TIMESTAMP
-      )
-    `).bind(
-      warId,
-      defenderCountryId
-    )
-  ]);
+    await env.DB.prepare(`
+  INSERT INTO tw_war_participants(
+    war_id,
+    country_id,
+    alliance_id,
+    side,
+    status,
+    joined_at
+  )
+  VALUES(
+    ?,
+    ?,
+    NULL,
+    'DEFENDER',
+    'ACCEPTED',
+    CURRENT_TIMESTAMP
+  )
+`).bind(
+  warId,
+  defenderCountryId
+).run();
 
   await logWarEvent(
     env,

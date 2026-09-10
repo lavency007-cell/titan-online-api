@@ -1,1445 +1,177 @@
-const WAR_STATUS={
-  PREPARATION:"PREPARATION",
-  ACTIVE:"ACTIVE",
-  CEASEFIRE:"CEASEFIRE",
-  PEACE:"PEACE",
-  ENDED:"ENDED"
+const WAR_STATUS = {
+  PREPARATION: "PREPARATION",
+  ACTIVE: "ACTIVE",
+  CEASEFIRE: "CEASEFIRE",
+  PEACE: "PEACE",
+  ENDED: "ENDED"
 };
 
-const WAR_PHASE={
-  PREPARATION:"PREPARATION",
-  MOBILIZATION:"MOBILIZATION",
-  INITIAL_OFFENSIVE:"INITIAL_OFFENSIVE",
-  FRONTLINE_WAR:"FRONTLINE_WAR",
-  ATTRITION:"ATTRITION",
-  COUNTEROFFENSIVE:"COUNTEROFFENSIVE",
-  NEGOTIATION:"NEGOTIATION",
-  CEASEFIRE:"CEASEFIRE",
-  PEACE:"PEACE"
+const WAR_PHASE = {
+  PREPARATION: "PREPARATION",
+  MOBILIZATION: "MOBILIZATION",
+  INITIAL_OFFENSIVE: "INITIAL_OFFENSIVE",
+  FRONTLINE_WAR: "FRONTLINE_WAR",
+  ATTRITION: "ATTRITION",
+  COUNTEROFFENSIVE: "COUNTEROFFENSIVE",
+  NEGOTIATION: "NEGOTIATION",
+  CEASEFIRE: "CEASEFIRE",
+  PEACE: "PEACE"
 };
 
-const PARTICIPANT_STATUS={
-  ACCEPTED:"ACCEPTED",
-  LEFT:"LEFT",
-  DEFEATED:"DEFEATED"
+const PARTICIPANT_STATUS = {
+  ACCEPTED: "ACCEPTED",
+  LEFT: "LEFT",
+  DEFEATED: "DEFEATED"
 };
 
-const json=(data,status=200)=>new Response(
-  JSON.stringify(data),
-  {
-    status,
-    headers:{
-      "content-type":"application/json;charset=UTF-8",
-      "cache-control":"no-store",
-      "access-control-allow-origin":"*"
+function json(data, status = 200) {
+  return new Response(
+    JSON.stringify(data),
+    {
+      status,
+      headers: {
+        "content-type": "application/json; charset=UTF-8",
+        "cache-control": "no-store"
+      }
     }
-  }
-);
+  );
+}
 
-const readJson=async request=>{
-  try{
+async function readJson(request) {
+  try {
     return await request.json();
-  }catch{
+  } catch {
     return {};
   }
-};
-
-const getToken=request=>
-  (request.headers.get("authorization")||"")
-  .replace(/^Bearer\s+/i,"")
-  .trim();
-
-
-async function getPlayer(request,env){
-
-  const token=getToken(request);
-
-  if(
-    !token||
-    !env.AUTH_KV||
-    !env.DB
-  ){
-    return null;
-  }
-
-  const raw=await env.AUTH_KV.get(
-    `session:${token}`
-  );
-
-  if(!raw){
-    return null;
-  }
-
-  let session;
-
-  try{
-    session=JSON.parse(raw);
-  }catch{
-    return null;
-  }
-
-  if(!session?.player_id){
-    return null;
-  }
-
-  return await env.DB.prepare(`
-    SELECT
-      id,
-      username,
-      telegram_id,
-      country_id
-    FROM players
-    WHERE id=?
-    LIMIT 1
-  `).bind(
-    session.player_id
-  ).first();
 }
 
+function getToken(request) {
+  const header = request.headers.get("Authorization") || "";
 
-async function getCountry(env,countryId){
+  if (!header.startsWith("Bearer ")) {
+    return null;
+  }
 
-  if(!countryId){
+  return header.slice(7).trim();
+}
+
+async function getPlayer(request, env) {
+  const token = getToken(request);
+
+  if (!token) {
+    return null;
+  }
+
+  const result = await env.DB.prepare(`
+    SELECT
+      p.*,
+      s.token,
+      s.expires_at
+    FROM player_sessions s
+    JOIN players p
+      ON p.id = s.player_id
+    WHERE s.token = ?
+  `).bind(token).first();
+
+  if (!result) {
+    return null;
+  }
+
+  if (result.expires_at) {
+    const expires = new Date(result.expires_at).getTime();
+
+    if (!Number.isNaN(expires) && expires < Date.now()) {
+      return null;
+    }
+  }
+
+  return result;
+}
+
+async function getCountry(env, countryId) {
+  if (!countryId) {
     return null;
   }
 
   return await env.DB.prepare(`
-    SELECT
-      id,
-      name,
-      code,
-      flag,
-      treasury,
-      population
+    SELECT *
     FROM countries
-    WHERE id=?
+    WHERE id = ?
     LIMIT 1
-  `).bind(
-    countryId
-  ).first();
+  `).bind(countryId).first();
 }
 
-
-async function getPlayerAlliance(env,playerId){
-
+async function getPlayerAlliance(env, playerId) {
   return await env.DB.prepare(`
     SELECT
-      am.alliance_id,
-      am.player_id,
+      a.*,
       am.role,
-      a.name,
-      a.tag,
-      a.status
+      am.status AS member_status
     FROM tw_alliance_members am
-    INNER JOIN tw_alliances a
-      ON a.id=am.alliance_id
-    WHERE am.player_id=?
-      AND a.status='ACTIVE'
+    JOIN tw_alliances a
+      ON a.id = am.alliance_id
+    WHERE am.player_id = ?
+      AND am.status = 'ACTIVE'
+      AND a.status = 'ACTIVE'
     LIMIT 1
-  `).bind(
-    playerId
-  ).first();
+  `).bind(playerId).first();
 }
 
-
-async function getWar(env,warId){
-
+async function getWar(env, warId) {
   return await env.DB.prepare(`
     SELECT
       w.*,
 
-      ac.name AS attacker_country_name,
-      ac.code AS attacker_country_code,
-      ac.flag AS attacker_country_flag,
+      ca.name AS attacker_country_name,
+      ca.code AS attacker_country_code,
+      ca.flag AS attacker_country_flag,
 
-      dc.name AS defender_country_name,
-      dc.code AS defender_country_code,
-      dc.flag AS defender_country_flag
+      cd.name AS defender_country_name,
+      cd.code AS defender_country_code,
+      cd.flag AS defender_country_flag
 
     FROM tw_wars w
 
-    INNER JOIN countries ac
-      ON ac.id=w.attacker_country_id
+    LEFT JOIN countries ca
+      ON ca.id = w.attacker_country_id
 
-    INNER JOIN countries dc
-      ON dc.id=w.defender_country_id
+    LEFT JOIN countries cd
+      ON cd.id = w.defender_country_id
 
-    WHERE w.id=?
+    WHERE w.id = ?
+
     LIMIT 1
-  `).bind(
-    warId
-  ).first();
+  `).bind(warId).first();
 }
 
-
-async function getWarParticipant(
-  env,
-  warId,
-  countryId
-){
-
+async function getWarParticipant(env, warId, countryId) {
   return await env.DB.prepare(`
     SELECT *
     FROM tw_war_participants
-    WHERE war_id=?
-      AND country_id=?
-      AND status='ACCEPTED'
+    WHERE war_id = ?
+      AND country_id = ?
+      AND status = 'ACCEPTED'
     LIMIT 1
-  `).bind(
-    warId,
-    countryId
-  ).first();
+  `).bind(warId, countryId).first();
 }
-
 
 async function logWarEvent(
   env,
   warId,
+  countryId,
+  playerId,
   eventType,
-  playerId=null,
-  countryId=null,
-  data={}
-){
-
-  try{
-
+  message
+) {
+  try {
     await env.DB.prepare(`
       INSERT INTO tw_war_logs(
         war_id,
-        event_type,
-        player_id,
         country_id,
-        data
-      )
-      VALUES(?,?,?,?,?)
-    `).bind(
-      warId,
-      eventType,
-      playerId,
-      countryId,
-      JSON.stringify(data)
-    ).run();
-
-  }catch{}
-}
-
-
-async function createWarNews(
-  env,
-  title,
-  content
-){
-
-  try{
-
-    await env.DB.prepare(`
-      INSERT INTO tw_news(
-        title,
-        content,
-        category,
-        active
-      )
-      VALUES(?,?,?,1)
-    `).bind(
-      title,
-      content,
-      "WAR"
-    ).run();
-
-  }catch(e){
-
-    console.log(
-      "WAR NEWS INSERT ERROR",
-      String(e)
-    );
-
-  }
-}
-
-
-async function getCountryMilitary(
-  env,
-  countryId
-){
-
-  const playersResult=
-    await env.DB.prepare(`
-      SELECT id
-      FROM players
-      WHERE country_id=?
-    `).bind(
-      countryId
-    ).all();
-
-  const players=
-    playersResult.results||[];
-
-  let soldiers=0;
-  let moraleTotal=0;
-  let moralePlayers=0;
-  let units=0;
-  let attack=0;
-  let defense=0;
-  let accuracy=0;
-  let rangeValue=0;
-  let recon=0;
-  let mobility=0;
-  let technology=0;
-  let air=0;
-  let ground=0;
-  let naval=0;
-
-
-  for(const player of players){
-
-    const army=
-      await env.DB.prepare(`
-        SELECT
-          soldiers,
-          morale
-        FROM tw_army
-        WHERE player_id=?
-        LIMIT 1
-      `).bind(
-        player.id
-      ).first();
-
-
-    if(army){
-
-      soldiers+=Math.max(
-        0,
-        Number(army.soldiers||0)
-      );
-
-      const morale=Math.max(
-        0,
-        Math.min(
-          100,
-          Number(army.morale??100)
-        )
-      );
-
-      moraleTotal+=morale;
-      moralePlayers++;
-
-    }
-
-
-    const inventory=
-      await env.DB.prepare(`
-        SELECT
-          i.amount,
-          s.damage,
-          s.defense,
-          s.accuracy,
-          s.range_value,
-          s.recon,
-          s.mobility,
-          s.tech_level,
-          s.category_id
-
-        FROM tw_inventory i
-
-        INNER JOIN tw_store_items s
-          ON s.id=i.item_id
-
-        WHERE i.player_id=?
-          AND i.amount>0
-          AND s.active=1
-      `).bind(
-        player.id
-      ).all();
-
-
-    const items=
-      inventory.results||[];
-
-
-    for(const item of items){
-
-      const amount=Math.max(
-        0,
-        Number(item.amount||0)
-      );
-
-      units+=amount;
-
-      attack+=
-        Number(item.damage||0)*
-        amount;
-
-      defense+=
-        Number(item.defense||0)*
-        amount;
-
-      accuracy+=
-        Number(item.accuracy||0)*
-        amount;
-
-      rangeValue+=
-        Number(item.range_value||0)*
-        amount;
-
-      recon+=
-        Number(item.recon||0)*
-        amount;
-
-      mobility+=
-        Number(item.mobility||0)*
-        amount;
-
-      technology+=
-        Number(item.tech_level||1)*
-        amount;
-
-
-      if(Number(item.category_id)===1){
-
-        air+=amount;
-
-      }else if(Number(item.category_id)===2){
-
-        ground+=amount;
-
-      }else if(Number(item.category_id)===3){
-
-        naval+=amount;
-
-      }
-
-    }
-
-  }
-
-
-  const morale=
-    moralePlayers>0
-      ? moraleTotal/moralePlayers
-      : 0;
-
-
-  let readiness=0;
-
-
-  if(
-    soldiers>0||
-    units>0
-  ){
-
-    const personnelFactor=
-      Math.min(
-        100,
-        soldiers>0
-          ? 50+
-            Math.log10(
-              soldiers+1
-            )*8
-          : 20
-      );
-
-
-    const equipmentFactor=
-      units>0
-        ? Math.min(
-            100,
-            40+
-            Math.log10(
-              units+1
-            )*12
-          )
-        : 20;
-
-
-    readiness=
-      morale*0.45+
-      personnelFactor*0.25+
-      equipmentFactor*0.3;
-
-  }
-
-
-  readiness=Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round(readiness)
-    )
-  );
-
-
-  return {
-    country_id:countryId,
-    players:players.length,
-    soldiers,
-    units,
-    morale:Math.round(morale),
-    readiness,
-    attack:Math.round(attack),
-    defense:Math.round(defense),
-    accuracy:Math.round(accuracy),
-    range:Math.round(rangeValue),
-    recon:Math.round(recon),
-    mobility:Math.round(mobility),
-    technology:Math.round(technology),
-    air,
-    ground,
-    naval
-  };
-
-}
-
-
-function terrainModifier(
-  terrain,
-  side
-){
-
-  const t=
-    String(
-      terrain||""
-    ).toUpperCase();
-
-
-  const modifiers={
-
-    PLAINS:{
-      attacker:1.02,
-      defender:1.03
-    },
-
-    DESERT:{
-      attacker:0.96,
-      defender:0.98
-    },
-
-    MOUNTAIN:{
-      attacker:0.72,
-      defender:1.28
-    },
-
-    URBAN:{
-      attacker:0.76,
-      defender:1.24
-    },
-
-    FOREST:{
-      attacker:0.84,
-      defender:1.12
-    },
-
-    COASTAL:{
-      attacker:1,
-      defender:1
-    },
-
-    SEA:{
-      attacker:1,
-      defender:1
-    }
-
-  };
-
-
-  const x=
-    modifiers[t]||
-    modifiers.PLAINS;
-
-
-  return side==="attacker"
-    ? x.attacker
-    : x.defender;
-
-}
-
-
-function randomFactor(
-  min,
-  max
-){
-
-  return min+
-    Math.random()*
-    (max-min);
-
-}
-
-
-function calculateLogistics(
-  military
-){
-
-  const mobility=
-    Math.min(
-      100,
-      military.mobility/
-      Math.max(
-        1,
-        military.units
-      )
-    );
-
-
-  const recon=
-    Math.min(
-      100,
-      military.recon/
-      Math.max(
-        1,
-        military.units
-      )
-    );
-
-
-  const technology=
-    Math.min(
-      100,
-      military.technology/
-      Math.max(
-        1,
-        military.units
-      )*10
-    );
-
-
-  const logistics=
-    military.readiness*0.45+
-    mobility*0.2+
-    recon*0.15+
-    technology*0.2;
-
-
-  return Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round(logistics)
-    )
-  );
-
-}
-
-
-function calculateSupport(
-  military
-){
-
-  let support=0;
-
-
-  if(military.air>0){
-
-    support+=25;
-
-  }
-
-
-  if(military.naval>0){
-
-    support+=15;
-
-  }
-
-
-  if(military.recon>0){
-
-    support+=10;
-
-  }
-
-
-  support+=Math.min(
-    25,
-    military.accuracy/
-    Math.max(
-      1,
-      military.units
-    )*
-    0.25
-  );
-
-
-  return Math.max(
-    0,
-    Math.min(
-      75,
-      Math.round(support)
-    )
-  );
-
-}
-
-
-function calculateCombatStrength(
-  military,
-  side,
-  terrain
-){
-
-  const logistics=
-    calculateLogistics(
-      military
-    );
-
-  const support=
-    calculateSupport(
-      military
-    );
-
-  const terrainFactor=
-    terrainModifier(
-      terrain,
-      side
-    );
-
-  const moraleFactor=
-    0.65+
-    (military.morale/100)*
-    0.35;
-
-  const readinessFactor=
-    0.65+
-    (military.readiness/100)*
-    0.35;
-
-  const logisticsFactor=
-    0.75+
-    (logistics/100)*
-    0.25;
-
-  const supportFactor=
-    1+
-    (support/100)*
-    0.2;
-
-  const equipmentFactor=
-    military.units>0
-      ? Math.log10(
-          military.units+1
-        )*20
-      : 0;
-
-  const personnelFactor=
-    military.soldiers>0
-      ? Math.log10(
-          military.soldiers+1
-        )*15
-      : 0;
-
-  const technologyFactor=
-    1+
-    (
-      Math.min(
-        100,
-        military.technology/
-        Math.max(
-          1,
-          military.units
-        )*
-        10
-      )/100
-    )*
-    0.15;
-
-
-  const base=
-    (
-      equipmentFactor+
-      personnelFactor
-    )*
-    moraleFactor*
-    readinessFactor*
-    logisticsFactor*
-    supportFactor*
-    technologyFactor;
-
-
-  return Math.max(
-    1,
-    base*terrainFactor
-  );
-
-}
-
-
-function calculateBattle(
-  attacker,
-  defender,
-  terrain
-){
-
-  const attackerStrength=
-    calculateCombatStrength(
-      attacker,
-      "attacker",
-      terrain
-    );
-
-
-  const defenderStrength=
-    calculateCombatStrength(
-      defender,
-      "defender",
-      terrain
-    );
-
-
-  const attackerRoll=
-    attackerStrength*
-    randomFactor(
-      0.88,
-      1.12
-    );
-
-
-  const defenderRoll=
-    defenderStrength*
-    randomFactor(
-      0.88,
-      1.12
-    );
-
-
-  const attackerAdvantage=
-    attackerRoll/
-    (
-      attackerRoll+
-      defenderRoll
-    );
-
-
-  const defenderAdvantage=
-    defenderRoll/
-    (
-      attackerRoll+
-      defenderRoll
-    );
-
-
-  const totalPersonnel=Math.max(
-    1,
-    attacker.soldiers+
-    defender.soldiers
-  );
-
-
-  const totalEquipment=Math.max(
-    1,
-    attacker.units+
-    defender.units
-  );
-
-
-  let attackerLossRate=
-    0.008+
-    (
-      defenderAdvantage*
-      0.035
-    );
-
-
-  let defenderLossRate=
-    0.008+
-    (
-      attackerAdvantage*
-      0.035
-    );
-
-
-  if(attacker.readiness<40){
-
-    attackerLossRate+=0.008;
-
-  }
-
-
-  if(defender.readiness<40){
-
-    defenderLossRate+=0.008;
-
-  }
-
-
-  if(attacker.morale<40){
-
-    attackerLossRate+=0.006;
-
-  }
-
-
-  if(defender.morale<40){
-
-    defenderLossRate+=0.006;
-
-  }
-
-
-  attackerLossRate=
-    Math.min(
-      0.12,
-      attackerLossRate
-    );
-
-
-  defenderLossRate=
-    Math.min(
-      0.12,
-      defenderLossRate
-    );
-
-
-  const attackerLosses=
-    Math.min(
-      attacker.soldiers,
-      Math.max(
-        0,
-        Math.round(
-          attacker.soldiers*
-          attackerLossRate
-        )
-      )
-    );
-
-
-  const defenderLosses=
-    Math.min(
-      defender.soldiers,
-      Math.max(
-        0,
-        Math.round(
-          defender.soldiers*
-          defenderLossRate
-        )
-      )
-    );
-
-
-  const attackerEquipmentLosses=
-    Math.min(
-      attacker.units,
-      Math.max(
-        0,
-        Math.round(
-          attacker.units*
-          (
-            0.004+
-            defenderAdvantage*
-            0.018
-          )
-        )
-      )
-    );
-
-
-  const defenderEquipmentLosses=
-    Math.min(
-      defender.units,
-      Math.max(
-        0,
-        Math.round(
-          defender.units*
-          (
-            0.004+
-            attackerAdvantage*
-            0.018
-          )
-        )
-      )
-    );
-
-
-  let result="STALEMATE";
-
-
-  if(
-    attackerRoll>
-    defenderRoll*1.2
-  ){
-
-    result="ATTACKER_ADVANTAGE";
-
-  }else if(
-    defenderRoll>
-    attackerRoll*1.2
-  ){
-
-    result="DEFENDER_ADVANTAGE";
-
-  }else if(
-    attackerRoll>
-    defenderRoll*1.05
-  ){
-
-    result="ATTACKER_ADVANTAGE";
-
-  }else if(
-    defenderRoll>
-    attackerRoll*1.05
-  ){
-
-    result="DEFENDER_ADVANTAGE";
-
-  }
-
-
-  const ammunitionUsed=
-    Math.max(
-      0,
-      Math.round(
-        totalEquipment*
-        randomFactor(
-          2,
-          6
-        )
-      )
-    );
-
-
-  const fuelUsed=
-    Math.max(
-      0,
-      Math.round(
-        (
-          attacker.air+
-          defender.air+
-          attacker.mobility+
-          defender.mobility
-        )*
-        randomFactor(
-          1,
-          3
-        )
-      )
-    );
-
-
-  return {
-
-    result,
-
-    attacker_strength:
-      Math.round(
-        attackerStrength
-      ),
-
-    defender_strength:
-      Math.round(
-        defenderStrength
-      ),
-
-    attacker_losses:
-      attackerLosses,
-
-    defender_losses:
-      defenderLosses,
-
-    attacker_equipment_losses:
-      attackerEquipmentLosses,
-
-    defender_equipment_losses:
-      defenderEquipmentLosses,
-
-    ammunition_used:
-      ammunitionUsed,
-
-    fuel_used:
-      fuelUsed,
-
-    attacker_logistics:
-      calculateLogistics(
-        attacker
-      ),
-
-    defender_logistics:
-      calculateLogistics(
-        defender
-      ),
-
-    attacker_support:
-      calculateSupport(
-        attacker
-      ),
-
-    defender_support:
-      calculateSupport(
-        defender
-      ),
-
-    attacker_roll:
-      Math.round(
-        attackerRoll
-      ),
-
-    defender_roll:
-      Math.round(
-        defenderRoll
-      ),
-
-    terrain
-
-  };
-
-}
-
-
-async function applyCountryLosses(
-  env,
-  countryId,
-  personnelLosses,
-  equipmentLosses
-){
-
-  const playersResult=
-    await env.DB.prepare(`
-      SELECT id
-      FROM players
-      WHERE country_id=?
-      ORDER BY id ASC
-    `).bind(
-      countryId
-    ).all();
-
-
-  const players=
-    playersResult.results||[];
-
-
-  if(!players.length){
-
-    return;
-
-  }
-
-
-  let remainingPersonnel=
-    Math.max(
-      0,
-      Math.floor(
-        personnelLosses
-      )
-    );
-
-
-  let remainingEquipment=
-    Math.max(
-      0,
-      Math.floor(
-        equipmentLosses
-      )
-    );
-
-
-  for(const player of players){
-
-    if(
-      remainingPersonnel<=0&&
-      remainingEquipment<=0
-    ){
-
-      break;
-
-    }
-
-
-    const army=
-      await env.DB.prepare(`
-        SELECT
-          soldiers,
-          morale
-        FROM tw_army
-        WHERE player_id=?
-        LIMIT 1
-      `).bind(
-        player.id
-      ).first();
-
-
-    if(
-      army&&
-      remainingPersonnel>0
-    ){
-
-      const soldiers=
-        Math.max(
-          0,
-          Number(
-            army.soldiers||0
-          )
-        );
-
-
-      const loss=
-        Math.min(
-          soldiers,
-          remainingPersonnel
-        );
-
-
-      const nextSoldiers=
-        soldiers-loss;
-
-
-      const nextMorale=
-        Math.max(
-          0,
-          Math.min(
-            100,
-            Number(
-              army.morale??100
-            )-
-            Math.ceil(
-              loss/
-              Math.max(
-                1,
-                soldiers
-              )*
-              8
-            )
-          )
-        );
-
-
-      await env.DB.prepare(`
-        UPDATE tw_army
-        SET
-          soldiers=?,
-          morale=?
-        WHERE player_id=?
-      `).bind(
-        nextSoldiers,
-        nextMorale,
-        player.id
-      ).run();
-
-
-      remainingPersonnel-=loss;
-
-    }
-
-
-    if(
-      remainingEquipment>0
-    ){
-
-      const inv=
-        await env.DB.prepare(`
-          SELECT
-            item_id,
-            amount
-          FROM tw_inventory
-          WHERE player_id=?
-            AND amount>0
-          ORDER BY item_id ASC
-        `).bind(
-          player.id
-        ).all();
-
-
-      for(
-        const item of
-        inv.results||[]
-      ){
-
-        if(
-          remainingEquipment<=0
-        ){
-
-          break;
-
-        }
-
-
-        const amount=
-          Math.max(
-            0,
-            Number(
-              item.amount||0
-            )
-          );
-
-
-        const loss=
-          Math.min(
-            amount,
-            remainingEquipment
-          );
-
-
-        if(loss>0){
-
-          const next=
-            amount-loss;
-
-
-          await env.DB.prepare(`
-            UPDATE tw_inventory
-            SET
-              amount=?,
-              updated_at=CURRENT_TIMESTAMP
-            WHERE player_id=?
-              AND item_id=?
-          `).bind(
-            next,
-            player.id,
-            item.item_id
-          ).run();
-
-
-          remainingEquipment-=loss;
-
-        }
-
-      }
-
-    }
-
-  }
-
-}
-
-
-async function createWar(
-  request,
-  env,
-  player
-){
-
-  if(!player.country_id){
-
-    return json({
-      success:false,
-      error:"country_required"
-    },400);
-
-  }
-
-
-  const body=
-    await readJson(request);
-
-
-  const defenderCountryId=
-    Number(
-      body.defender_country_id
-    );
-
-
-  const terrain=
-    String(
-      body.terrain||
-      "PLAINS"
-    ).toUpperCase();
-
-
-  if(!defenderCountryId){
-
-    return json({
-      success:false,
-      error:"defender_country_id_required"
-    },400);
-
-  }
-
-
-  if(
-    defenderCountryId===
-    Number(
-      player.country_id
-    )
-  ){
-
-    return json({
-      success:false,
-      error:"cannot_attack_own_country"
-    },400);
-
-  }
-
-
-  const defender=
-    await getCountry(
-      env,
-      defenderCountryId
-    );
-
-
-  if(!defender){
-
-    return json({
-      success:false,
-      error:"defender_country_not_found"
-    },404);
-
-  }
-
-
-  const attackerAlliance=
-    await getPlayerAlliance(
-      env,
-      player.id
-    );
-
-
-  const attackerCountry=
-    await getCountry(
-      env,
-      player.country_id
-    );
-
-
-  const existing=
-    await env.DB.prepare(`
-      SELECT id
-      FROM tw_wars
-      WHERE
-        (
-          (
-            attacker_country_id=?
-            AND
-            defender_country_id=?
-          )
-          OR
-          (
-            attacker_country_id=?
-            AND
-            defender_country_id=?
-          )
-        )
-        AND
-        status IN(
-          'PREPARATION',
-          'ACTIVE',
-          'CEASEFIRE'
-        )
-      LIMIT 1
-    `).bind(
-      player.country_id,
-      defenderCountryId,
-      defenderCountryId,
-      player.country_id
-    ).first();
-
-
-  if(existing){
-
-    return json({
-      success:false,
-      error:"war_already_exists",
-      war_id:existing.id
-    },409);
-
-  }
-
-
-  const result=
-    await env.DB.prepare(`
-      INSERT INTO tw_wars(
-        attacker_country_id,
-        defender_country_id,
-        attacker_alliance_id,
-        status,
-        phase,
-        started_at
+        player_id,
+        event_type,
+        message,
+        created_at
       )
       VALUES(
         ?,
@@ -1450,330 +182,1314 @@ async function createWar(
         CURRENT_TIMESTAMP
       )
     `).bind(
-      player.country_id,
-      defenderCountryId,
-      attackerAlliance?.alliance_id||null,
-      WAR_STATUS.ACTIVE,
-      WAR_PHASE.MOBILIZATION
+      warId,
+      countryId || null,
+      playerId || null,
+      eventType,
+      message
     ).run();
+  } catch (e) {
+    console.log(
+      "WAR LOG ERROR",
+      String(e)
+    );
+  }
+}
 
+async function createWarNews(
+  env,
+  title,
+  content
+) {
+  try {
+    await env.DB.prepare(`
+      INSERT INTO tw_news(
+        title,
+        content,
+        category,
+        active
+      )
+      VALUES(
+        ?,
+        ?,
+        ?,
+        1
+      )
+    `).bind(
+      title,
+      content,
+      "WAR"
+    ).run();
+  } catch (e) {
+    console.log(
+      "WAR NEWS INSERT ERROR",
+      String(e)
+    );
+  }
+}
 
-  const warId=
-    result.meta?.last_row_id;
+async function getCountryMilitary(env, countryId) {
 
+  let soldiers = 0;
+  let units = 0;
+  let equipment = 0;
+  let power = 0;
+
+  try {
+    const players = await env.DB.prepare(`
+      SELECT id
+      FROM players
+      WHERE country_id = ?
+    `).bind(countryId).all();
+
+    const rows = players.results || [];
+
+    for (const player of rows) {
+
+      try {
+        const military = await env.DB.prepare(`
+          SELECT
+            soldiers,
+            units,
+            equipment,
+            power
+          FROM player_military
+          WHERE player_id = ?
+          LIMIT 1
+        `).bind(player.id).first();
+
+        if (military) {
+
+          soldiers += Number(
+            military.soldiers || 0
+          );
+
+          units += Number(
+            military.units || 0
+          );
+
+          equipment += Number(
+            military.equipment || 0
+          );
+
+          power += Number(
+            military.power || 0
+          );
+        }
+
+      } catch (e) {
+        console.log(
+          "PLAYER MILITARY READ ERROR",
+          String(e)
+        );
+      }
+    }
+
+  } catch (e) {
+    console.log(
+      "COUNTRY MILITARY READ ERROR",
+      String(e)
+    );
+  }
+
+  return {
+    soldiers,
+    units,
+    equipment,
+    power
+  };
+}
+
+function terrainModifier(terrain) {
+
+  const values = {
+    PLAINS: 1.00,
+    DESERT: 0.95,
+    MOUNTAIN: 0.78,
+    FOREST: 0.88,
+    URBAN: 0.82,
+    COASTAL: 0.94,
+    SEA: 0.90
+  };
+
+  return values[
+    String(terrain || "PLAINS").toUpperCase()
+  ] || 1.00;
+}
+
+function randomFactor() {
+  return 0.90 + Math.random() * 0.20;
+}
+
+function calculateLogistics(military) {
+
+  const soldiers = Math.max(
+    0,
+    Number(military.soldiers || 0)
+  );
+
+  const units = Math.max(
+    0,
+    Number(military.units || 0)
+  );
+
+  const equipment = Math.max(
+    0,
+    Number(military.equipment || 0)
+  );
+
+  let logistics =
+    100
+    - (soldiers / 100000) * 8
+    - (units / 1000) * 4
+    - (equipment / 1000) * 3;
+
+  logistics = Math.max(
+    40,
+    Math.min(100, logistics)
+  );
+
+  return logistics / 100;
+}
+
+function calculateSupport(military) {
+
+  const soldiers = Number(
+    military.soldiers || 0
+  );
+
+  const units = Number(
+    military.units || 0
+  );
+
+  const equipment = Number(
+    military.equipment || 0
+  );
+
+  let support =
+    0.70
+    + Math.min(0.20, soldiers / 500000)
+    + Math.min(0.10, units / 5000)
+    + Math.min(0.10, equipment / 5000);
+
+  return Math.min(
+    1.10,
+    support
+  );
+}
+
+function calculateCombatStrength(
+  military,
+  terrain
+) {
+
+  const soldiers = Math.max(
+    0,
+    Number(military.soldiers || 0)
+  );
+
+  const units = Math.max(
+    0,
+    Number(military.units || 0)
+  );
+
+  const equipment = Math.max(
+    0,
+    Number(military.equipment || 0)
+  );
+
+  const basePower = Math.max(
+    1,
+    Number(military.power || 0)
+  );
+
+  const manpowerPower =
+    soldiers * 0.015;
+
+  const unitPower =
+    units * 15;
+
+  const equipmentPower =
+    equipment * 8;
+
+  const logistics =
+    calculateLogistics(military);
+
+  const support =
+    calculateSupport(military);
+
+  const terrainValue =
+    terrainModifier(terrain);
+
+  const strength =
+    (
+      basePower
+      + manpowerPower
+      + unitPower
+      + equipmentPower
+    )
+    * logistics
+    * support
+    * terrainValue
+    * randomFactor();
+
+  return Math.max(
+    1,
+    strength
+  );
+}
+
+function calculateBattle(
+  attacker,
+  defender,
+  terrain
+) {
+
+  const attackerStrength =
+    calculateCombatStrength(
+      attacker,
+      terrain
+    );
+
+  const defenderStrength =
+    calculateCombatStrength(
+      defender,
+      terrain
+    );
+
+  const total =
+    attackerStrength +
+    defenderStrength;
+
+  const attackerRatio =
+    attackerStrength / total;
+
+  const defenderRatio =
+    defenderStrength / total;
+
+  let winner = "DRAW";
+
+  if (attackerRatio >= 0.56) {
+    winner = "ATTACKER";
+  } else if (defenderRatio >= 0.56) {
+    winner = "DEFENDER";
+  }
+
+  const attackerLossPercent =
+    winner === "ATTACKER"
+      ? 0.035 + Math.random() * 0.025
+      : winner === "DEFENDER"
+        ? 0.060 + Math.random() * 0.040
+        : 0.050 + Math.random() * 0.030;
+
+  const defenderLossPercent =
+    winner === "DEFENDER"
+      ? 0.035 + Math.random() * 0.025
+      : winner === "ATTACKER"
+        ? 0.060 + Math.random() * 0.040
+        : 0.050 + Math.random() * 0.030;
+
+  const attackerSoldierLoss =
+    Math.max(
+      0,
+      Math.floor(
+        Number(attacker.soldiers || 0)
+        * attackerLossPercent
+      )
+    );
+
+  const defenderSoldierLoss =
+    Math.max(
+      0,
+      Math.floor(
+        Number(defender.soldiers || 0)
+        * defenderLossPercent
+      )
+    );
+
+  const attackerUnitLoss =
+    Math.max(
+      0,
+      Math.floor(
+        Number(attacker.units || 0)
+        * attackerLossPercent
+        * 0.65
+      )
+    );
+
+  const defenderUnitLoss =
+    Math.max(
+      0,
+      Math.floor(
+        Number(defender.units || 0)
+        * defenderLossPercent
+        * 0.65
+      )
+    );
+
+  const attackerEquipmentLoss =
+    Math.max(
+      0,
+      Math.floor(
+        Number(attacker.equipment || 0)
+        * attackerLossPercent
+        * 0.55
+      )
+    );
+
+  const defenderEquipmentLoss =
+    Math.max(
+      0,
+      Math.floor(
+        Number(defender.equipment || 0)
+        * defenderLossPercent
+        * 0.55
+      )
+    );
+
+  return {
+    winner,
+
+    attacker_strength:
+      Math.round(attackerStrength),
+
+    defender_strength:
+      Math.round(defenderStrength),
+
+    attacker_ratio:
+      Number(
+        (attackerRatio * 100).toFixed(2)
+      ),
+
+    defender_ratio:
+      Number(
+        (defenderRatio * 100).toFixed(2)
+      ),
+
+    attacker_losses: {
+      soldiers: attackerSoldierLoss,
+      units: attackerUnitLoss,
+      equipment: attackerEquipmentLoss
+    },
+
+    defender_losses: {
+      soldiers: defenderSoldierLoss,
+      units: defenderUnitLoss,
+      equipment: defenderEquipmentLoss
+    }
+  };
+}
+
+async function applyCountryLosses(
+  env,
+  countryId,
+  losses
+) {
+
+  try {
+
+    const players =
+      await env.DB.prepare(`
+        SELECT id
+        FROM players
+        WHERE country_id = ?
+      `).bind(countryId).all();
+
+    const rows =
+      players.results || [];
+
+    if (!rows.length) {
+      return;
+    }
+
+    const totalLoss =
+      Math.max(
+        1,
+        rows.length
+      );
+
+    const batch = [];
+
+    for (const player of rows) {
+
+      let military = null;
+
+      try {
+
+        military =
+          await env.DB.prepare(`
+            SELECT
+              soldiers,
+              units,
+              equipment,
+              power
+            FROM player_military
+            WHERE player_id = ?
+            LIMIT 1
+          `).bind(player.id).first();
+
+      } catch (e) {
+        console.log(
+          "MILITARY LOAD ERROR",
+          String(e)
+        );
+      }
+
+      if (!military) {
+        continue;
+      }
+
+      const soldiersLoss =
+        Math.floor(
+          Number(losses.soldiers || 0)
+          / totalLoss
+        );
+
+      const unitsLoss =
+        Math.floor(
+          Number(losses.units || 0)
+          / totalLoss
+        );
+
+      const equipmentLoss =
+        Math.floor(
+          Number(losses.equipment || 0)
+          / totalLoss
+        );
+
+      const newSoldiers =
+        Math.max(
+          0,
+          Number(military.soldiers || 0)
+          - soldiersLoss
+        );
+
+      const newUnits =
+        Math.max(
+          0,
+          Number(military.units || 0)
+          - unitsLoss
+        );
+
+      const newEquipment =
+        Math.max(
+          0,
+          Number(military.equipment || 0)
+          - equipmentLoss
+        );
+
+      const oldPower =
+        Number(military.power || 0);
+
+      const newPower =
+        Math.max(
+          0,
+          Math.floor(
+            oldPower
+            - soldiersLoss * 0.02
+            - unitsLoss * 2
+            - equipmentLoss * 1.5
+          )
+        );
+
+      batch.push(
+        env.DB.prepare(`
+          UPDATE player_military
+          SET
+            soldiers = ?,
+            units = ?,
+            equipment = ?,
+            power = ?
+          WHERE player_id = ?
+        `).bind(
+          newSoldiers,
+          newUnits,
+          newEquipment,
+          newPower,
+          player.id
+        )
+      );
+    }
+
+    if (batch.length) {
+      await env.DB.batch(batch);
+    }
+
+  } catch (e) {
+
+    console.log(
+      "COUNTRY LOSSES ERROR",
+      String(e)
+    );
+  }
+}
+
+async function createWar(request, env, player) {
+
+  const body =
+    await readJson(request);
+
+  const attackerCountryId =
+    Number(player.country_id || 0);
+
+  const defenderCountryId =
+    Number(
+      body.defender_country_id || 0
+    );
+
+  const terrain =
+    String(
+      body.terrain || "PLAINS"
+    ).toUpperCase();
+
+  if (!attackerCountryId) {
+    return json({
+      success: false,
+      error: "country_not_selected"
+    }, 400);
+  }
+
+  if (!defenderCountryId) {
+    return json({
+      success: false,
+      error: "defender_country_required"
+    }, 400);
+  }
+
+  if (
+    attackerCountryId ===
+    defenderCountryId
+  ) {
+    return json({
+      success: false,
+      error: "cannot_attack_own_country"
+    }, 400);
+  }
+
+  const attackerCountry =
+    await getCountry(
+      env,
+      attackerCountryId
+    );
+
+  const defenderCountry =
+    await getCountry(
+      env,
+      defenderCountryId
+    );
+
+  if (!attackerCountry) {
+    return json({
+      success: false,
+      error: "attacker_country_not_found"
+    }, 404);
+  }
+
+  if (!defenderCountry) {
+    return json({
+      success: false,
+      error: "defender_country_not_found"
+    }, 404);
+  }
+
+  const existing =
+    await env.DB.prepare(`
+      SELECT id
+      FROM tw_wars
+      WHERE
+        (
+          attacker_country_id = ?
+          AND defender_country_id = ?
+        )
+        OR
+        (
+          attacker_country_id = ?
+          AND defender_country_id = ?
+        )
+      AND status IN(
+        'PREPARATION',
+        'ACTIVE',
+        'CEASEFIRE'
+      )
+      LIMIT 1
+    `).bind(
+      attackerCountryId,
+      defenderCountryId,
+      defenderCountryId,
+      attackerCountryId
+    ).first();
+
+  if (existing) {
+    return json({
+      success: false,
+      error: "war_already_exists",
+      war_id: existing.id
+    }, 409);
+  }
+
+  const alliance =
+    await getPlayerAlliance(
+      env,
+      player.id
+    );
+
+  const attackerAllianceId =
+    alliance
+      ? alliance.id
+      : null;
+
+  const inserted =
+    await env.DB.prepare(`
+      INSERT INTO tw_wars(
+        attacker_country_id,
+        defender_country_id,
+        attacker_alliance_id,
+        status,
+        phase,
+        terrain,
+        started_at
+      )
+      VALUES(
+        ?,
+        ?,
+        ?,
+        'ACTIVE',
+        'MOBILIZATION',
+        ?,
+        CURRENT_TIMESTAMP
+      )
+      RETURNING id
+    `).bind(
+      attackerCountryId,
+      defenderCountryId,
+      attackerAllianceId,
+      terrain
+    ).first();
+
+  if (!inserted) {
+    return json({
+      success: false,
+      error: "war_create_failed"
+    }, 500);
+  }
+
+  const warId =
+    inserted.id;
 
   await env.DB.batch([
 
-  env.DB.prepare(`
-    INSERT INTO tw_war_participants(
-      war_id,
-      country_id,
-      alliance_id,
-      side,
-      status
-    )
-    VALUES(?,?,?,?,?)
-  `).bind(
-    warId,
-    player.country_id,
-    attackerAlliance?.alliance_id||null,
-    "ATTACKER",
-    PARTICIPANT_STATUS.ACCEPTED
-  ),
-
-  env.DB.prepare(`
-    INSERT INTO tw_war_participants(
-      war_id,
-      country_id,
-      alliance_id,
-      side,
-      status
-    )
-    VALUES(?,?,?,?,?)
-  `).bind(
-    warId,
-    defenderCountryId,
-    null,
-    "DEFENDER",
-    PARTICIPANT_STATUS.ACCEPTED
-  )
-
-]);
-
-
-await logWarEvent(
-  env,
-  warId,
-  "WAR_CREATED",
-  player.id,
-  player.country_id,
-  {
-    defender_country_id:
-      defenderCountryId,
-    terrain
-  }
-);
-
-
-await createWarNews(
-  env,
-  `جنگ میان ${attackerCountry.name} و ${defender.name} آغاز شد`,
-  `کشور ${attackerCountry.name} به کشور ${defender.name} اعلان جنگ کرد.`
-);
-
-
-return json({
-  success:true,
-  war:
-    await getWar(
-      env,
-      warId
+    env.DB.prepare(`
+      INSERT INTO tw_war_participants(
+        war_id,
+        country_id,
+        alliance_id,
+        side,
+        status,
+        joined_at
+      )
+      VALUES(
+        ?,
+        ?,
+        ?,
+        'ATTACKER',
+        'ACCEPTED',
+        CURRENT_TIMESTAMP
+      )
+    `).bind(
+      warId,
+      attackerCountryId,
+      attackerAllianceId
     ),
-  message:
-    "جنگ با موفقیت ایجاد شد"
-});
 
-}
+    env.DB.prepare(`
+      INSERT INTO tw_war_participants(
+        war_id,
+        country_id,
+        alliance_id,
+        side,
+        status,
+        joined_at
+      )
+      VALUES(
+        ?,
+        ?,
+        NULL,
+        'DEFENDER',
+        'ACCEPTED',
+        CURRENT_TIMESTAMP
+      )
+    `).bind(
+      warId,
+      defenderCountryId
+    )
+  ]);
 
+  await logWarEvent(
+    env,
+    warId,
+    attackerCountryId,
+    player.id,
+    "WAR_CREATED",
+    `کشور ${attackerCountry.name} به کشور ${defenderCountry.name} اعلان جنگ کرد.`
+  );
 
-async function listWars(
-  request,
-  env
-){
-
-  const url=
-    new URL(
-      request.url
-    );
-
-  const status=
-    url.searchParams.get(
-      "status"
-    );
-
-  let result;
-
-  if(status){
-
-    result=
-      await env.DB.prepare(`
-        SELECT
-          w.*,
-          ac.name AS attacker_country_name,
-          dc.name AS defender_country_name
-
-        FROM tw_wars w
-
-        INNER JOIN countries ac
-          ON ac.id=w.attacker_country_id
-
-        INNER JOIN countries dc
-          ON dc.id=w.defender_country_id
-
-        WHERE w.status=?
-
-        ORDER BY w.id DESC
-        LIMIT 100
-      `).bind(
-        status
-      ).all();
-
-  }else{
-
-    result=
-      await env.DB.prepare(`
-        SELECT
-          w.*,
-          ac.name AS attacker_country_name,
-          dc.name AS defender_country_name
-
-        FROM tw_wars w
-
-        INNER JOIN countries ac
-          ON ac.id=w.attacker_country_id
-
-        INNER JOIN countries dc
-          ON dc.id=w.defender_country_id
-
-        ORDER BY w.id DESC
-        LIMIT 100
-      `).all();
-
-  }
+  await createWarNews(
+    env,
+    `جنگ میان ${attackerCountry.name} و ${defenderCountry.name} آغاز شد`,
+    `کشور ${attackerCountry.name} به کشور ${defenderCountry.name} اعلان جنگ کرد.`
+  );
 
   return json({
-    success:true,
-    wars:
-      result.results||[]
+    success: true,
+    war_id: warId,
+    war: await getWar(env, warId)
   });
-
 }
 
+async function listWars(request, env) {
+
+  const url =
+    new URL(request.url);
+
+  const status =
+    url.searchParams.get("status");
+
+  let query = `
+    SELECT
+      w.*,
+
+      ca.name AS attacker_country_name,
+      ca.code AS attacker_country_code,
+      ca.flag AS attacker_country_flag,
+
+      cd.name AS defender_country_name,
+      cd.code AS defender_country_code,
+      cd.flag AS defender_country_flag
+
+    FROM tw_wars w
+
+    LEFT JOIN countries ca
+      ON ca.id = w.attacker_country_id
+
+    LEFT JOIN countries cd
+      ON cd.id = w.defender_country_id
+  `;
+
+  const values = [];
+
+  if (status) {
+    query += `
+      WHERE w.status = ?
+    `;
+
+    values.push(
+      String(status).toUpperCase()
+    );
+  }
+
+  query += `
+    ORDER BY w.id DESC
+    LIMIT 100
+  `;
+
+  const result =
+    await env.DB.prepare(
+      query
+    ).bind(
+      ...values
+    ).all();
+
+  return json({
+    success: true,
+    wars: result.results || []
+  });
+}
 
 async function warDetails(
   request,
   env,
   warId
-){
+) {
 
-  const war=
+  const war =
     await getWar(
       env,
       warId
     );
 
-  if(!war){
-
+  if (!war) {
     return json({
-      success:false,
-      error:"war_not_found"
-    },404);
-
+      success: false,
+      error: "war_not_found"
+    }, 404);
   }
 
-  const participants=
-    (
-      await env.DB.prepare(`
-        SELECT
-          wp.*,
-          c.name AS country_name,
-          c.code AS country_code,
-          c.flag AS country_flag
+  const participants =
+    await env.DB.prepare(`
+      SELECT
+        p.*,
 
-        FROM tw_war_participants wp
+        c.name AS country_name,
+        c.code AS country_code,
+        c.flag AS country_flag
 
-        INNER JOIN countries c
-          ON c.id=wp.country_id
+      FROM tw_war_participants p
 
-        WHERE wp.war_id=?
+      LEFT JOIN countries c
+        ON c.id = p.country_id
 
-        ORDER BY wp.side,wp.id
-      `).bind(
-        warId
-      ).all()
-    ).results||[];
+      WHERE p.war_id = ?
 
-  const battles=
-    (
-      await env.DB.prepare(`
-        SELECT *
-        FROM tw_battles
-        WHERE war_id=?
-        ORDER BY id DESC
-        LIMIT 50
-      `).bind(
-        warId
-      ).all()
-    ).results||[];
+      ORDER BY p.side ASC, p.id ASC
+    `).bind(
+      warId
+    ).all();
 
-  const logs=
-    (
-      await env.DB.prepare(`
-        SELECT *
-        FROM tw_war_logs
-        WHERE war_id=?
-        ORDER BY id DESC
-        LIMIT 100
-      `).bind(
-        warId
-      ).all()
-    ).results||[];
+  const battles =
+    await env.DB.prepare(`
+      SELECT *
+      FROM tw_battles
+      WHERE war_id = ?
+      ORDER BY id DESC
+      LIMIT 50
+    `).bind(
+      warId
+    ).all();
+
+  const logs =
+    await env.DB.prepare(`
+      SELECT *
+      FROM tw_war_logs
+      WHERE war_id = ?
+      ORDER BY id DESC
+      LIMIT 100
+    `).bind(
+      warId
+    ).all();
 
   return json({
-    success:true,
+    success: true,
     war,
-    participants,
-    battles,
-    logs
+    participants:
+      participants.results || [],
+    battles:
+      battles.results || [],
+    logs:
+      logs.results || []
   });
-
 }
-
 
 async function joinWar(
   request,
   env,
   player,
   warId
-){
+) {
 
-  if(!player.country_id){
+  const body =
+    await readJson(request);
 
+  const side =
+    String(
+      body.side || ""
+    ).toUpperCase();
+
+  const countryId =
+    Number(
+      player.country_id || 0
+    );
+
+  if (!countryId) {
     return json({
-      success:false,
-      error:"country_required"
-    },400);
-
+      success: false,
+      error: "country_not_selected"
+    }, 400);
   }
 
-  const war=
+  if (
+    side !== "ATTACKER" &&
+    side !== "DEFENDER"
+  ) {
+    return json({
+      success: false,
+      error: "invalid_side"
+    }, 400);
+  }
+
+  const war =
     await getWar(
       env,
       warId
     );
 
-  if(!war){
-
+  if (!war) {
     return json({
-      success:false,
-      error:"war_not_found"
-    },404);
-
+      success: false,
+      error: "war_not_found"
+    }, 404);
   }
 
-  if(
-    war.status==="ENDED"||
-    war.status==="PEACE"
-  ){
-
+  if (
+    war.status === "ENDED" ||
+    war.status === "PEACE"
+  ) {
     return json({
-      success:false,
-      error:"war_closed"
-    },409);
-
+      success: false,
+      error: "war_closed"
+    }, 400);
   }
 
-  const existing=
-    await getWarParticipant(
-      env,
+  const existing =
+    await env.DB.prepare(`
+      SELECT *
+      FROM tw_war_participants
+      WHERE
+        war_id = ?
+        AND country_id = ?
+        AND status = 'ACCEPTED'
+      LIMIT 1
+    `).bind(
       warId,
-      player.country_id
-    );
+      countryId
+    ).first();
 
-  if(existing){
-
+  if (existing) {
     return json({
-      success:false,
-      error:"already_participant"
-    },409);
-
+      success: false,
+      error: "already_participant"
+    }, 409);
   }
 
-  const body=
-    await readJson(request);
-
-  const side=
-    String(
-      body.side||""
-    ).toUpperCase();
-
-  if(
-    side!=="ATTACKER"&&
-    side!=="DEFENDER"
-  ){
-
-    return json({
-      success:false,
-      error:"side_required"
-    },400);
-
-  }
-
-  const alliance=
+  const alliance =
     await getPlayerAlliance(
       env,
       player.id
     );
+
+  const allianceId =
+    alliance
+      ? alliance.id
+      : null;
+
+  const country =
+    await getCountry(
+      env,
+      countryId
+    );
+
+      await env.DB.prepare(`
+      INSERT INTO tw_war_participants(
+        war_id,
+        country_id,
+        alliance_id,
+        side,
+        status,
+        joined_at
+      )
+      VALUES(
+        ?,
+        ?,
+        ?,
+        'ATTACKER',
+        'ACCEPTED',
+        CURRENT_TIMESTAMP
+      )
+    `).bind(
+      warId,
+      attackerCountryId,
+      attackerAllianceId
+    ),
+
+    env.DB.prepare(`
+      INSERT INTO tw_war_participants(
+        war_id,
+        country_id,
+        alliance_id,
+        side,
+        status,
+        joined_at
+      )
+      VALUES(
+        ?,
+        ?,
+        NULL,
+        'DEFENDER',
+        'ACCEPTED',
+        CURRENT_TIMESTAMP
+      )
+    `).bind(
+      warId,
+      defenderCountryId
+    )
+  ]);
+
+  await logWarEvent(
+    env,
+    warId,
+    attackerCountryId,
+    player.id,
+    "WAR_CREATED",
+    `کشور ${attackerCountry.name} به کشور ${defenderCountry.name} اعلان جنگ کرد.`
+  );
+
+  await createWarNews(
+    env,
+    `جنگ میان ${attackerCountry.name} و ${defenderCountry.name} آغاز شد`,
+    `کشور ${attackerCountry.name} به کشور ${defenderCountry.name} اعلان جنگ کرد.`
+  );
+
+  return json({
+    success: true,
+    war_id: warId,
+    war: await getWar(env, warId)
+  });
+}
+
+async function listWars(request, env) {
+
+  const url =
+    new URL(request.url);
+
+  const status =
+    url.searchParams.get("status");
+
+  let query = `
+    SELECT
+      w.*,
+
+      ca.name AS attacker_country_name,
+      ca.code AS attacker_country_code,
+      ca.flag AS attacker_country_flag,
+
+      cd.name AS defender_country_name,
+      cd.code AS defender_country_code,
+      cd.flag AS defender_country_flag
+
+    FROM tw_wars w
+
+    LEFT JOIN countries ca
+      ON ca.id = w.attacker_country_id
+
+    LEFT JOIN countries cd
+      ON cd.id = w.defender_country_id
+  `;
+
+  const values = [];
+
+  if (status) {
+
+    query += `
+      WHERE w.status = ?
+    `;
+
+    values.push(
+      String(status).toUpperCase()
+    );
+  }
+
+  query += `
+    ORDER BY w.id DESC
+    LIMIT 100
+  `;
+
+  const result =
+    await env.DB.prepare(
+      query
+    ).bind(
+      ...values
+    ).all();
+
+  return json({
+    success: true,
+    wars: result.results || []
+  });
+}
+
+async function warDetails(
+  request,
+  env,
+  warId
+) {
+
+  const war =
+    await getWar(
+      env,
+      warId
+    );
+
+  if (!war) {
+
+    return json({
+      success: false,
+      error: "war_not_found"
+    }, 404);
+  }
+
+  const participants =
+    await env.DB.prepare(`
+      SELECT
+        p.*,
+
+        c.name AS country_name,
+        c.code AS country_code,
+        c.flag AS country_flag
+
+      FROM tw_war_participants p
+
+      LEFT JOIN countries c
+        ON c.id = p.country_id
+
+      WHERE p.war_id = ?
+
+      ORDER BY p.side ASC, p.id ASC
+    `).bind(
+      warId
+    ).all();
+
+  const battles =
+    await env.DB.prepare(`
+      SELECT *
+      FROM tw_battles
+      WHERE war_id = ?
+      ORDER BY id DESC
+      LIMIT 50
+    `).bind(
+      warId
+    ).all();
+
+  const logs =
+    await env.DB.prepare(`
+      SELECT *
+      FROM tw_war_logs
+      WHERE war_id = ?
+      ORDER BY id DESC
+      LIMIT 100
+    `).bind(
+      warId
+    ).all();
+
+  return json({
+    success: true,
+    war: war,
+    participants:
+      participants.results || [],
+    battles:
+      battles.results || [],
+    logs:
+      logs.results || []
+  });
+}
+
+async function joinWar(
+  request,
+  env,
+  player,
+  warId
+) {
+
+  const body =
+    await readJson(request);
+
+  const side =
+    String(
+      body.side || ""
+    ).toUpperCase();
+
+  const countryId =
+    Number(
+      player.country_id || 0
+    );
+
+  if (!countryId) {
+
+    return json({
+      success: false,
+      error: "country_not_selected"
+    }, 400);
+  }
+
+  if (
+    side !== "ATTACKER" &&
+    side !== "DEFENDER"
+  ) {
+
+    return json({
+      success: false,
+      error: "invalid_side"
+    }, 400);
+  }
+
+  const war =
+    await getWar(
+      env,
+      warId
+    );
+
+  if (!war) {
+
+    return json({
+      success: false,
+      error: "war_not_found"
+    }, 404);
+  }
+
+  if (
+    war.status === "ENDED" ||
+    war.status === "PEACE"
+  ) {
+
+    return json({
+      success: false,
+      error: "war_closed"
+    }, 400);
+  }
+
+  const existing =
+    await env.DB.prepare(`
+      SELECT *
+      FROM tw_war_participants
+      WHERE
+        war_id = ?
+        AND country_id = ?
+        AND status = 'ACCEPTED'
+      LIMIT 1
+    `).bind(
+      warId,
+      countryId
+    ).first();
+
+  if (existing) {
+
+    return json({
+      success: false,
+      error: "already_participant"
+    }, 409);
+  }
+
+  const alliance =
+    await getPlayerAlliance(
+      env,
+      player.id
+    );
+
+  const allianceId =
+    alliance
+      ? alliance.id
+      : null;
+
+  const country =
+    await getCountry(
+      env,
+      countryId
+    );
+
+  if (!country) {
+
+    return json({
+      success: false,
+      error: "country_not_found"
+    }, 404);
+  }
 
   await env.DB.prepare(`
     INSERT INTO tw_war_participants(
@@ -1781,263 +1497,256 @@ async function joinWar(
       country_id,
       alliance_id,
       side,
-      status
+      status,
+      joined_at
     )
-    VALUES(?,?,?,?,?)
+    VALUES(
+      ?,
+      ?,
+      ?,
+      ?,
+      'ACCEPTED',
+      CURRENT_TIMESTAMP
+    )
   `).bind(
     warId,
-    player.country_id,
-    alliance?.alliance_id||null,
-    side,
-    PARTICIPANT_STATUS.ACCEPTED
+    countryId,
+    allianceId,
+    side
   ).run();
 
   await logWarEvent(
     env,
     warId,
-    "COUNTRY_JOINED",
+    countryId,
     player.id,
-    player.country_id,
-    {
-      side
-    }
+    "COUNTRY_JOINED",
+    `کشور ${country.name} به عنوان ${side === "ATTACKER" ? "مهاجم" : "مدافع"} وارد جنگ شد.`
   );
 
-  const joiningCountry=
-    await getCountry(
-      env,
-      player.country_id
-    );
-
-  if(joiningCountry){
-
-    await createWarNews(
-      env,
-      `${joiningCountry.name} وارد جنگ شد`,
-      `کشور ${joiningCountry.name} به عنوان ${side==="ATTACKER"?"مهاجم":"مدافع"} وارد جنگ شد.`
-    );
-
-  }
+  await createWarNews(
+    env,
+    `${country.name} وارد جنگ شد`,
+    `کشور ${country.name} به عنوان ${side === "ATTACKER" ? "مهاجم" : "مدافع"} وارد جنگ شد.`
+  );
 
   return json({
-    success:true,
-    message:
-      "کشور به جنگ پیوست"
+    success: true,
+    message: "country_joined"
   });
-
 }
-
 
 async function leaveWar(
   request,
   env,
   player,
   warId
-){
+) {
 
-  if(!player.country_id){
-
-    return json({
-      success:false,
-      error:"country_required"
-    },400);
-
-  }
-
-  const participant=
-    await getWarParticipant(
-      env,
-      warId,
-      player.country_id
+  const countryId =
+    Number(
+      player.country_id || 0
     );
 
-  if(!participant){
+  if (!countryId) {
 
     return json({
-      success:false,
-      error:"not_participant"
-    },404);
-
+      success: false,
+      error: "country_not_selected"
+    }, 400);
   }
 
-  const war=
+  const war =
     await getWar(
       env,
       warId
     );
 
-  if(!war){
+  if (!war) {
 
     return json({
-      success:false,
-      error:"war_not_found"
-    },404);
-
+      success: false,
+      error: "war_not_found"
+    }, 404);
   }
 
-  if(
-    participant.country_id===
-    war.attacker_country_id||
-    participant.country_id===
-    war.defender_country_id
-  ){
+  if (
+    countryId ===
+    Number(war.attacker_country_id) ||
+    countryId ===
+    Number(war.defender_country_id)
+  ) {
 
     return json({
-      success:false,
-      error:
-        "main_war_participant_cannot_leave"
-    },409);
+      success: false,
+      error: "main_participant_cannot_leave"
+    }, 400);
+  }
 
+  const participant =
+    await getWarParticipant(
+      env,
+      warId,
+      countryId
+    );
+
+  if (!participant) {
+
+    return json({
+      success: false,
+      error: "not_participant"
+    }, 404);
+  }
+
+  const country =
+    await getCountry(
+      env,
+      countryId
+    );
+
+  if (!country) {
+
+    return json({
+      success: false,
+      error: "country_not_found"
+    }, 404);
   }
 
   await env.DB.prepare(`
     UPDATE tw_war_participants
     SET
-      status='LEFT',
-      left_at=CURRENT_TIMESTAMP
-    WHERE id=?
+      status = 'LEFT',
+      left_at = CURRENT_TIMESTAMP
+    WHERE
+      war_id = ?
+      AND country_id = ?
   `).bind(
-    participant.id
+    warId,
+    countryId
   ).run();
 
   await logWarEvent(
     env,
     warId,
-    "COUNTRY_LEFT",
+    countryId,
     player.id,
-    player.country_id,
-    {}
+    "COUNTRY_LEFT",
+    `کشور ${country.name} از جنگ خارج شد.`
   );
 
-  const leavingCountry=
-    await getCountry(
-      env,
-      player.country_id
-    );
-
-  if(leavingCountry){
-
-    await createWarNews(
-      env,
-      `${leavingCountry.name} از جنگ خارج شد`,
-      `کشور ${leavingCountry.name} از جنگ خارج شد.`
-    );
-
-  }
+  await createWarNews(
+    env,
+    `${country.name} از جنگ خارج شد`,
+    `کشور ${country.name} از جنگ خارج شد.`
+  );
 
   return json({
-    success:true,
-    message:
-      "کشور از جنگ خارج شد"
+    success: true,
+    message: "country_left"
   });
-
 }
-
 
 async function runBattle(
   request,
   env,
   player,
   warId
-){
+) {
 
-  if(!player.country_id){
+  const body =
+    await readJson(request);
+
+  const terrain =
+    String(
+      body.terrain || "PLAINS"
+    ).toUpperCase();
+
+  const countryId =
+    Number(
+      player.country_id || 0
+    );
+
+  if (!countryId) {
 
     return json({
-      success:false,
-      error:"country_required"
-    },400);
-
+      success: false,
+      error: "country_not_selected"
+    }, 400);
   }
 
-  const war=
+  const war =
     await getWar(
       env,
       warId
     );
 
-  if(!war){
+  if (!war) {
 
     return json({
-      success:false,
-      error:"war_not_found"
-    },404);
-
+      success: false,
+      error: "war_not_found"
+    }, 404);
   }
 
-  if(
-    war.status!=="ACTIVE"
-  ){
+  if (war.status !== "ACTIVE") {
 
     return json({
-      success:false,
-      error:"war_not_active"
-    },409);
-
+      success: false,
+      error: "war_not_active"
+    }, 400);
   }
 
-  if(
-    player.country_id!==
-      war.attacker_country_id&&
-    player.country_id!==
-      war.defender_country_id
-  ){
+  const isAttacker =
+    Number(war.attacker_country_id) ===
+    countryId;
+
+  const isDefender =
+    Number(war.defender_country_id) ===
+    countryId;
+
+  if (!isAttacker && !isDefender) {
 
     return json({
-      success:false,
-      error:"not_main_war_country"
-    },403);
-
+      success: false,
+      error: "only_main_war_countries_can_battle"
+    }, 403);
   }
 
-  const body=
-    await readJson(request);
-
-  const terrain=
-    String(
-      body.terrain||
-      "PLAINS"
-    ).toUpperCase();
-
-  const attacker=
+  const attacker =
     await getCountryMilitary(
       env,
       war.attacker_country_id
     );
 
-  const defender=
+  const defender =
     await getCountryMilitary(
       env,
       war.defender_country_id
     );
 
-  if(
-    attacker.soldiers<=0&&
-    attacker.units<=0
-  ){
+  if (
+    attacker.soldiers <= 0 &&
+    attacker.units <= 0
+  ) {
 
     return json({
-      success:false,
-      error:
-        "attacker_has_no_forces"
-    },409);
-
+      success: false,
+      error: "attacker_has_no_forces"
+    }, 400);
   }
 
-  if(
-    defender.soldiers<=0&&
-    defender.units<=0
-  ){
+  if (
+    defender.soldiers <= 0 &&
+    defender.units <= 0
+  ) {
 
     return json({
-      success:false,
-      error:
-        "defender_has_no_forces"
-    },409);
-
+      success: false,
+      error: "defender_has_no_forces"
+    }, 400);
   }
 
-  const battle=
+  const battle =
     calculateBattle(
       attacker,
       defender,
@@ -2047,505 +1756,479 @@ async function runBattle(
   await applyCountryLosses(
     env,
     war.attacker_country_id,
-    battle.attacker_losses,
-    battle.attacker_equipment_losses
+    battle.attacker_losses
   );
 
   await applyCountryLosses(
     env,
     war.defender_country_id,
-    battle.defender_losses,
-    battle.defender_equipment_losses
+    battle.defender_losses
   );
 
-  const result=
-    await env.DB.prepare(`
-      INSERT INTO tw_battles(
-        war_id,
-        attacker_country_id,
-        defender_country_id,
-        attacker_personnel,
-        defender_personnel,
-        attacker_equipment,
-        defender_equipment,
-        attacker_readiness,
-        defender_readiness,
-        attacker_logistics,
-        defender_logistics,
-        attacker_support,
-        defender_support,
-        attacker_losses,
-        defender_losses,
-        attacker_equipment_losses,
-        defender_equipment_losses,
-        ammunition_used,
-        fuel_used,
-        terrain,
-        result
-      )
-      VALUES(
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?,
-        ?
-      )
-    `).bind(
-      warId,
-      war.attacker_country_id,
-      war.defender_country_id,
-
-      attacker.soldiers,
-      defender.soldiers,
-
-      attacker.units,
-      defender.units,
-
-      attacker.readiness,
-      defender.readiness,
-
-      battle.attacker_logistics,
-      battle.defender_logistics,
-
-      battle.attacker_support,
-      battle.defender_support,
-
-      battle.attacker_losses,
-      battle.defender_losses,
-
-      battle.attacker_equipment_losses,
-      battle.defender_equipment_losses,
-
-      battle.ammunition_used,
-      battle.fuel_used,
-
+  await env.DB.prepare(`
+    INSERT INTO tw_battles(
+      war_id,
       terrain,
-      battle.result
-    ).run();
+      attacker_strength,
+      defender_strength,
+      attacker_losses,
+      defender_losses,
+      winner,
+      created_at
+    )
+    VALUES(
+      ?,
+      ?,
+      ?,
+      ?,
+      ?,
+      ?,
+      ?,
+      CURRENT_TIMESTAMP
+    )
+  `).bind(
+    warId,
+    terrain,
+    battle.attacker_strength,
+    battle.defender_strength,
+    JSON.stringify(
+      battle.attacker_losses
+    ),
+    JSON.stringify(
+      battle.defender_losses
+    ),
+    battle.winner
+  ).run();
 
   await logWarEvent(
     env,
     warId,
-    "BATTLE",
+    countryId,
     player.id,
-    player.country_id,
-    {
-      battle_id:
-        result.meta?.last_row_id,
-
-      result:
-        battle.result,
-
-      attacker_losses:
-        battle.attacker_losses,
-
-      defender_losses:
-        battle.defender_losses
-    }
+    "BATTLE",
+    `نبرد میان ${war.attacker_country_name} و ${war.defender_country_name} در زمین ${terrain} انجام شد. نتیجه: ${battle.winner}.`
   );
 
-  const attackerCountry=
-    await getCountry(
-      env,
-      war.attacker_country_id
-    );
+  let battleNewsContent;
 
-  const defenderCountry=
-    await getCountry(
-      env,
-      war.defender_country_id
-    );
+  if (
+    battle.winner === "ATTACKER"
+  ) {
 
-  if(
-    attackerCountry&&
-    defenderCountry
-  ){
+    battleNewsContent =
+      `در نبرد میان ${war.attacker_country_name} و ${war.defender_country_name}، ${war.attacker_country_name} برتری به دست آورد.`;
 
-    let battleTitle=
-      `نبرد میان ${attackerCountry.name} و ${defenderCountry.name}`;
+  } else if (
+    battle.winner === "DEFENDER"
+  ) {
 
-    let battleContent=
-      `یک نبرد میان ${attackerCountry.name} و ${defenderCountry.name} انجام شد. نتیجه نبرد: ${battle.result}.`;
+    battleNewsContent =
+      `در نبرد میان ${war.attacker_country_name} و ${war.defender_country_name}، ${war.defender_country_name} برتری به دست آورد.`;
 
-    if(
-      battle.result===
-      "ATTACKER_ADVANTAGE"
-    ){
+  } else {
 
-      battleContent=
-        `در نبرد میان ${attackerCountry.name} و ${defenderCountry.name}، ${attackerCountry.name} برتری به دست آورد.`;
-
-    }else if(
-      battle.result===
-      "DEFENDER_ADVANTAGE"
-    ){
-
-      battleContent=
-        `در نبرد میان ${attackerCountry.name} و ${defenderCountry.name}، ${defenderCountry.name} برتری به دست آورد.`;
-
-    }else{
-
-      battleContent=
-        `نبرد میان ${attackerCountry.name} و ${defenderCountry.name} بدون برتری تعیین‌کننده به پایان رسید.`;
-
-    }
-
-    await createWarNews(
-      env,
-      battleTitle,
-      battleContent
-    );
-
+    battleNewsContent =
+      `نبرد میان ${war.attacker_country_name} و ${war.defender_country_name} بدون برتری تعیین‌کننده به پایان رسید.`;
   }
 
-  const attackerAfter=
+  await createWarNews(
+    env,
+    `نبرد میان ${war.attacker_country_name} و ${war.defender_country_name}`,
+    battleNewsContent
+  );
+
+  const attackerAfter =
     await getCountryMilitary(
       env,
       war.attacker_country_id
     );
 
-  const defenderAfter=
+  const defenderAfter =
     await getCountryMilitary(
       env,
       war.defender_country_id
     );
 
-  let warEnded=false;
-  let winner=null;
+  let warEnded = false;
+  let winnerCountryId = null;
 
-  if(
-    attackerAfter.soldiers<=0&&
-    attackerAfter.units<=0
-  ){
+  const attackerDestroyed =
+    attackerAfter.soldiers <= 0 &&
+    attackerAfter.units <= 0;
 
-    warEnded=true;
+  const defenderDestroyed =
+    defenderAfter.soldiers <= 0 &&
+    defenderAfter.units <= 0;
 
-    winner=
-      war.defender_country_id;
+  if (
+    attackerDestroyed &&
+    !defenderDestroyed
+  ) {
 
-  }else if(
-    defenderAfter.soldiers<=0&&
-    defenderAfter.units<=0
-  ){
+    warEnded = true;
 
-    warEnded=true;
+    winnerCountryId =
+      Number(
+        war.defender_country_id
+      );
 
-    winner=
-      war.attacker_country_id;
+  } else if (
+    defenderDestroyed &&
+    !attackerDestroyed
+  ) {
 
+    warEnded = true;
+
+    winnerCountryId =
+      Number(
+        war.attacker_country_id
+      );
   }
 
-  if(warEnded){
+  if (warEnded) {
 
     await env.DB.prepare(`
       UPDATE tw_wars
       SET
-        status='ENDED',
-        phase='PEACE',
-        winner_country_id=?,
-        ended_at=CURRENT_TIMESTAMP
-      WHERE id=?
+        status = 'ENDED',
+        phase = 'PEACE',
+        winner_country_id = ?,
+        ended_at = CURRENT_TIMESTAMP
+      WHERE id = ?
     `).bind(
-      winner,
+      winnerCountryId,
       warId
     ).run();
 
-    await logWarEvent(
-      env,
-      warId,
-      "WAR_ENDED",
-      player.id,
-      player.country_id,
-      {
-        winner_country_id:
-          winner
-      }
-    );
-
-    const winnerCountry=
+    const winnerCountry =
       await getCountry(
         env,
-        winner
+        winnerCountryId
       );
 
-    const loserCountryId=
-      Number(winner)===
+    const loserCountryId =
+      winnerCountryId ===
       Number(war.attacker_country_id)
-        ? war.defender_country_id
-        : war.attacker_country_id;
+        ? Number(war.defender_country_id)
+        : Number(war.attacker_country_id);
 
-    const loserCountry=
+    const loserCountry =
       await getCountry(
         env,
         loserCountryId
       );
 
-    if(
-      winnerCountry&&
-      loserCountry
-    ){
+    await logWarEvent(
+      env,
+      warId,
+      winnerCountryId,
+      player.id,
+      "WAR_ENDED",
+      `جنگ به پایان رسید. ${winnerCountry.name} پیروز شد.`
+    );
 
-      await createWarNews(
-        env,
-        `جنگ میان ${attackerCountry.name} و ${defenderCountry.name} پایان یافت`,
-        `جنگ میان ${attackerCountry.name} و ${defenderCountry.name} به پایان رسید. کشور ${winnerCountry.name} پیروز شد و کشور ${loserCountry.name} شکست خورد.`
-      );
-
-    }
-
+    await createWarNews(
+      env,
+      `جنگ میان ${war.attacker_country_name} و ${war.defender_country_name} پایان یافت`,
+      `جنگ میان ${war.attacker_country_name} و ${war.defender_country_name} به پایان رسید. کشور ${winnerCountry.name} پیروز شد و کشور ${loserCountry.name} شکست خورد.`
+    );
   }
 
   return json({
-    success:true,
-    battle,
-    war_ended:warEnded,
-    winner_country_id:winner,
-    attacker:attackerAfter,
-    defender:defenderAfter
+    success: true,
+
+    battle: battle,
+
+    war_ended:
+      warEnded,
+
+    winner_country_id:
+      winnerCountryId,
+
+    attacker: {
+      country_id:
+        Number(war.attacker_country_id),
+
+      country_name:
+        war.attacker_country_name,
+
+      soldiers:
+        attackerAfter.soldiers,
+
+      units:
+        attackerAfter.units,
+
+      equipment:
+        attackerAfter.equipment,
+
+      power:
+        attackerAfter.power
+    },
+
+    defender: {
+      country_id:
+        Number(war.defender_country_id),
+
+      country_name:
+        war.defender_country_name,
+
+      soldiers:
+        defenderAfter.soldiers,
+
+      units:
+        defenderAfter.units,
+
+      equipment:
+        defenderAfter.equipment,
+
+      power:
+        defenderAfter.power
+    }
   });
-
 }
-
 
 async function myWars(
   request,
   env,
   player
-){
+) {
 
-  if(!player.country_id){
+  const countryId =
+    Number(
+      player.country_id || 0
+    );
+
+  if (!countryId) {
 
     return json({
-      success:true,
-      wars:[]
+      success: true,
+      wars: []
     });
-
   }
 
-  const result=
+  const result =
     await env.DB.prepare(`
       SELECT DISTINCT
         w.*,
-        ac.name AS attacker_country_name,
-        dc.name AS defender_country_name
+
+        ca.name AS attacker_country_name,
+        ca.code AS attacker_country_code,
+        ca.flag AS attacker_country_flag,
+
+        cd.name AS defender_country_name,
+        cd.code AS defender_country_code,
+        cd.flag AS defender_country_flag
 
       FROM tw_wars w
 
-      INNER JOIN tw_war_participants wp
-        ON wp.war_id=w.id
+      JOIN tw_war_participants wp
+        ON wp.war_id = w.id
 
-      INNER JOIN countries ac
-        ON ac.id=w.attacker_country_id
+      LEFT JOIN countries ca
+        ON ca.id = w.attacker_country_id
 
-      INNER JOIN countries dc
-        ON dc.id=w.defender_country_id
+      LEFT JOIN countries cd
+        ON cd.id = w.defender_country_id
 
-      WHERE wp.country_id=?
+      WHERE
+        wp.country_id = ?
+        AND wp.status = 'ACCEPTED'
 
       ORDER BY w.id DESC
+
       LIMIT 100
     `).bind(
-      player.country_id
+      countryId
     ).all();
 
   return json({
-    success:true,
+    success: true,
     wars:
-      result.results||[]
+      result.results || []
   });
-
 }
-
 
 export async function war(
   request,
   env
-){
+) {
 
-  const url=
-    new URL(
-      request.url
-    );
+  const url =
+    new URL(request.url);
 
-  const path=
-    url.pathname.replace(
-      /\/+$/,
-      ""
-    )||"/";
+  const path =
+    url.pathname;
 
-  const method=
-    request.method.toUpperCase();
-
-
-  if(
-    method==="GET"&&
-    path==="/api/wars"
-  ){
+  /*
+   * GET /api/wars
+   */
+  if (
+    request.method === "GET" &&
+    path === "/api/wars"
+  ) {
 
     return await listWars(
       request,
       env
     );
-
   }
 
-
-  const player=
+  const player =
     await getPlayer(
       request,
       env
     );
 
-
-  if(!player){
+  if (!player) {
 
     return json({
-      success:false,
-      error:"unauthorized"
-    },401);
-
+      success: false,
+      error: "unauthorized"
+    }, 401);
   }
 
-
-  if(
-    method==="POST"&&
-    path==="/api/wars/create"
-  ){
+  /*
+   * POST /api/wars/create
+   */
+  if (
+    request.method === "POST" &&
+    path === "/api/wars/create"
+  ) {
 
     return await createWar(
       request,
       env,
       player
     );
-
   }
 
-
-  if(
-    method==="GET"&&
-    path==="/api/wars/me"
-  ){
+  /*
+   * GET /api/wars/me
+   */
+  if (
+    request.method === "GET" &&
+    path === "/api/wars/me"
+  ) {
 
     return await myWars(
       request,
       env,
       player
     );
-
   }
 
-
-  let match=
+  /*
+   * GET /api/wars/:id
+   */
+  const detailsMatch =
     path.match(
       /^\/api\/wars\/(\d+)$/
     );
 
+  if (
+    request.method === "GET" &&
+    detailsMatch
+  ) {
 
-  if(
-    method==="GET"&&
-    match
-  ){
+    const warId =
+      Number(detailsMatch[1]);
 
     return await warDetails(
       request,
       env,
-      Number(
-        match[1]
-      )
+      warId
     );
-
   }
 
-
-  match=
+  /*
+   * POST /api/wars/:id/join
+   */
+  const joinMatch =
     path.match(
       /^\/api\/wars\/(\d+)\/join$/
     );
 
+  if (
+    request.method === "POST" &&
+    joinMatch
+  ) {
 
-  if(
-    method==="POST"&&
-    match
-  ){
+    const warId =
+      Number(joinMatch[1]);
 
     return await joinWar(
       request,
       env,
       player,
-      Number(
-        match[1]
-      )
+      warId
     );
-
   }
 
-
-  match=
+  /*
+   * POST /api/wars/:id/leave
+   */
+  const leaveMatch =
     path.match(
       /^\/api\/wars\/(\d+)\/leave$/
     );
 
+  if (
+    request.method === "POST" &&
+    leaveMatch
+  ) {
 
-  if(
-    method==="POST"&&
-    match
-  ){
+    const warId =
+      Number(leaveMatch[1]);
 
     return await leaveWar(
       request,
       env,
       player,
-      Number(
-        match[1]
-      )
+      warId
     );
-
   }
 
-
-  match=
+  /*
+   * POST /api/wars/:id/battle
+   */
+  const battleMatch =
     path.match(
       /^\/api\/wars\/(\d+)\/battle$/
     );
 
+  if (
+    request.method === "POST" &&
+    battleMatch
+  ) {
 
-  if(
-    method==="POST"&&
-    match
-  ){
+    const warId =
+      Number(battleMatch[1]);
 
-    return await runBattle(
-      request,
-      env,
-      player,
-      Number(
-        match[1]
-      )
-    );
+    try {
 
+      return await runBattle(
+        request,
+        env,
+        player,
+        warId
+      );
+
+    } catch (e) {
+
+      console.log(
+        "BATTLE ERROR",
+        String(e)
+      );
+
+      return json({
+        success: false,
+        error: String(e)
+      }, 500);
+    }
   }
 
-
   return json({
-    success:false,
-    error:
-      "war_endpoint_not_found"
-  },404);
-
+    success: false,
+    error: "war_endpoint_not_found"
+  }, 404);
 }

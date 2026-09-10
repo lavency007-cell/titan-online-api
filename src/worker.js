@@ -4,6 +4,7 @@ import {handleMessenger} from "./messenger.js";
 import { alliance } from "./alliance.js";
 import { war } from "./war.js";
 import { diplomacy } from "./diplomacy.js";
+import {equipment} from "./equipment.js";
 
 const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store"}});
 const C=(r)=>r.headers.get("content-type")?.includes("application/json");
@@ -361,6 +362,17 @@ if (p.startsWith("/api/alliances")) {
    if (p.startsWith("/api/wars")) {
   try {
     return await war(request, env);
+  } catch (e) {
+    return J({
+      success: false,
+      error: String(e)
+    }, 500);
+  }
+   }
+
+   if (p.startsWith("/api/equipment")) {
+  try {
+    return await equipment(request, env);
   } catch (e) {
     return J({
       success: false,

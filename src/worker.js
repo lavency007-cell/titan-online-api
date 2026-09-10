@@ -309,7 +309,13 @@ const worker={
     return result;
    }
 
-   if(p.startsWith("/api/admin"))return admin(request,env);
+   if(p.startsWith("/api/admin/")||p==="/api/admin"){
+try{
+return await admin(request,env);
+}catch(e){
+return J({success:false,error:String(e)},500);
+}
+   }
    if(p.startsWith("/api/economy"))return economy(request,env);
 
    if(p==="/api/game/army")return economy(request,env);

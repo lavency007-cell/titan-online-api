@@ -1,6 +1,7 @@
 import {economy} from "./economy.js";
 import {admin,adminTelegramWebhook} from "./admin.js";
 import {handleMessenger} from "./messenger.js";
+import { alliance } from "./alliance.js";
 
 const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store"}});
 const C=(r)=>r.headers.get("content-type")?.includes("application/json");
@@ -328,6 +329,22 @@ return J({success:false,error:String(e)},500);
    if(p==="/api/game/state"&&method==="GET")return GAME_STATE(request,env);
    if(p==="/api/news"&&method==="GET")return NEWS(request,env);
    if(p==="/api/missions"&&method==="GET")return MISSIONS(request,env);
+   /*
+=========================================================
+ALLIANCE SYSTEM
+=========================================================
+*/
+
+if (p.startsWith("/api/alliances")) {
+  try {
+    return await alliance(request, env);
+  } catch (e) {
+    return J({
+      success: false,
+      error: String(e)
+    }, 500);
+  }
+}
 
    return J({success:false,error:"Route not found",path:p},404);
   }catch(e){

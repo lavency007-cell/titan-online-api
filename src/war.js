@@ -1,902 +1,443 @@
 import {newsFromEvent} from "./news.js";
 
-const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{
-"content-type":"application/json;charset=UTF-8",
-"cache-control":"no-store",
-"access-control-allow-origin":"*",
-"access-control-allow-methods":"GET,POST,OPTIONS",
-"access-control-allow-headers":"Content-Type,Authorization,X-Auth-Token,X-Token,X-Player-ID"
-}});
-const B=async r=>{try{return await r.json()}catch{return{}}};
-const N=(v,d=0)=>Number.isFinite(Number(v))?Number(v):d;
-const U=v=>String(v||"").toUpperCase();
+const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store"}});
+const REQ=x=>x?.request||x;
+const ENV=x=>x?.DB?x:x?.env||{};
+const DB=x=>(x?.DB||x?.env?.DB);
+const KV=x=>(x?.AUTH_KV||x?.env?.AUTH_KV);
+const B=async x=>{const r=REQ(x);if(!r||!r.headers)return{};const c=r.headers.get("content-type")||"";return c.includes("json")?await r.json().catch(()=>({})):{}};
+const N=x=>Number(x||0);
 const NOW=()=>Date.now();
-const JSONSAFE=(v,d={})=>{try{return typeof v==="string"?JSON.parse(v):v||d}catch{return d}};
-const T=r=>{let x=r.headers.get("Authorization")||r.headers.get("X-Auth-Token")||r.headers.get("X-Token")||r.headers.get("X-Player-ID")||"";return x.replace(/^Bearer\s+/i,"").trim()||null};
-
-async function COL(e,t){
-try{
-const r=await e.DB.prepare(`PRAGMA table_info(${t})`).all();
-return new Set((r.results||[]).map(x=>x.name));
-}catch{return new Set()}
-}
-
-async function ADDCOL(e,t,n,d){
-try{
-const c=await COL(e,t);
-if(!c.has(n))await e.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${n} ${d}`).run();
-}catch(err){console.log("SCHEMA",t,n,String(err?.message||err))}
-}
+const T=x=>String(x||"").toUpperCase();
+const JSONSAFE=(x,d={})=>{try{return typeof x==="string"?JSON.parse(x):x||d}catch{return d}};
+const DUR={MISSILE:60,SUBMARINE:120,AIR:45,GROUND:90,OFFENSIVE:90,DEFENSIVE:60,RECON:30,SUPPORT:60,LOGISTICS:90,INTELLIGENCE:30,ECONOMIC:60,COUNTER:75};
+const BASE={MISSILE:30,SUBMARINE:28,AIR:25,GROUND:27,OFFENSIVE:25,DEFENSIVE:20,RECON:12,SUPPORT:16,LOGISTICS:14,INTELLIGENCE:15,ECONOMIC:13,COUNTER:22};
+const STATUS={MISSILE:"در مسیر",SUBMARINE:"در حال نزدیک شدن",AIR:"در مسیر هوایی",GROUND:"در حال پیشروی",OFFENSIVE:"در حال عملیات",DEFENSIVE:"در حال دفاع",RECON:"در حال شناسایی",SUPPORT:"در حال پشتیبانی",LOGISTICS:"در حال انتقال تدارکات",INTELLIGENCE:"در حال جمع‌آوری اطلاعات",ECONOMIC:"در حال فشار اقتصادی",COUNTER:"در حال ضدعملیات"};
+const MULT=[1,1.5,2,3,4];
 
 async function SCHEMA(e){
-for(const x of[
-["tw_wars","intensity","INTEGER DEFAULT 1"],
-["tw_wars","base_cost","INTEGER DEFAULT 0"],
-["tw_wars","intensity_cost","INTEGER DEFAULT 0"],
-["tw_wars","maintenance_cost","INTEGER DEFAULT 0"],
-["tw_wars","total_start_cost","INTEGER DEFAULT 0"],
-["tw_wars","operation_budget","INTEGER DEFAULT 0"],
-["tw_wars","target_region_id","INTEGER"],
-["tw_wars","war_type","TEXT DEFAULT 'territorial'"],
-["tw_wars","started_at","TEXT"],
-["tw_wars","updated_at","TEXT"]
-])await ADDCOL(e,...x);
-await e.DB.prepare(`CREATE TABLE IF NOT EXISTS tw_war_regions(
-id INTEGER PRIMARY KEY AUTOINCREMENT,
-country_id INTEGER NOT NULL,
-name TEXT NOT NULL,
-code TEXT,
-importance INTEGER DEFAULT 50,
-control INTEGER DEFAULT 100,
-pressure INTEGER DEFAULT 0,
-stability INTEGER DEFAULT 100,
-status TEXT DEFAULT 'CONTROLLED',
-occupied_by INTEGER,
-updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-)`).run();
-await e.DB.prepare(`CREATE TABLE IF NOT EXISTS tw_war_region_progress(
-war_id INTEGER,
-region_id INTEGER,
-attacker_control INTEGER DEFAULT 0,
-defender_control INTEGER DEFAULT 100,
-pressure INTEGER DEFAULT 0,
-status TEXT DEFAULT 'CONTROLLED',
-updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-PRIMARY KEY(war_id,region_id)
-)`).run();
-await e.DB.prepare(`CREATE TABLE IF NOT EXISTS tw_war_operation_units(
-id INTEGER PRIMARY KEY AUTOINCREMENT,
-operation_id INTEGER NOT NULL,
-player_id INTEGER NOT NULL,
-item_id INTEGER NOT NULL,
-quantity INTEGER NOT NULL,
-unit_power INTEGER DEFAULT 0,
-total_power INTEGER DEFAULT 0,
-created_at TEXT DEFAULT CURRENT_TIMESTAMP
-)`).run();
-await e.DB.prepare(`CREATE TABLE IF NOT EXISTS tw_war_sanctions(
-id INTEGER PRIMARY KEY AUTOINCREMENT,
-war_id INTEGER,
-issuer_country_id INTEGER NOT NULL,
-target_country_id INTEGER NOT NULL,
-type TEXT DEFAULT 'ECONOMIC',
-strength INTEGER DEFAULT 1,
-duration INTEGER DEFAULT 86400,
-status TEXT DEFAULT 'ACTIVE',
-attacker_profit INTEGER DEFAULT 0,
-target_loss INTEGER DEFAULT 0,
-created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-expires_at TEXT
-)`).run();
+ const db=DB(e);
+ const q=async s=>{try{await db.prepare(s).run()}catch(err){console.log("SCHEMA",err?.message||err)}};
+ const col=async(t,c,d)=>{try{const r=await db.prepare(`PRAGMA table_info(${t})`).all();if(!(r.results||[]).some(x=>x.name===c))await q(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`)}catch{}};
+ await col("tw_wars","intensity","INTEGER DEFAULT 1");
+ await col("tw_wars","base_cost","INTEGER DEFAULT 25000");
+ await col("tw_wars","intensity_cost","INTEGER DEFAULT 25000");
+ await col("tw_wars","maintenance_cost","INTEGER DEFAULT 5000");
+ await col("tw_wars","total_start_cost","INTEGER DEFAULT 30000");
+ await col("tw_wars","operation_budget","INTEGER DEFAULT 0");
+ await col("tw_wars","target_region_id","INTEGER");
+ await col("tw_wars","war_type","TEXT DEFAULT 'STANDARD'");
+ await col("tw_wars","started_at","TEXT");
+ await col("tw_wars","updated_at","TEXT");
+ await col("tw_wars","end_reason","TEXT");
+ await col("tw_wars","ended_at","TEXT");
+ await q(`CREATE TABLE IF NOT EXISTS tw_war_regions(id INTEGER PRIMARY KEY AUTOINCREMENT,country_id INTEGER NOT NULL,name TEXT NOT NULL,code TEXT NOT NULL,importance INTEGER DEFAULT 1,created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+ await q(`CREATE TABLE IF NOT EXISTS tw_war_region_progress(id INTEGER PRIMARY KEY AUTOINCREMENT,war_id INTEGER NOT NULL,region_id INTEGER NOT NULL,pressure INTEGER DEFAULT 0,advance INTEGER DEFAULT 0,conflict INTEGER DEFAULT 0,occupation INTEGER DEFAULT 0,stability INTEGER DEFAULT 0,attacker_control INTEGER DEFAULT 0,defender_control INTEGER DEFAULT 100,status TEXT DEFAULT 'CONTROLLED',updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,UNIQUE(war_id,region_id))`);
+ await q(`CREATE TABLE IF NOT EXISTS tw_war_operation_units(id INTEGER PRIMARY KEY AUTOINCREMENT,operation_id INTEGER NOT NULL,item_id INTEGER NOT NULL,amount INTEGER DEFAULT 1,power INTEGER DEFAULT 0,created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+ await q(`CREATE TABLE IF NOT EXISTS tw_war_sanctions(id INTEGER PRIMARY KEY AUTOINCREMENT,war_id INTEGER,issuer_country_id INTEGER NOT NULL,target_country_id INTEGER NOT NULL,type TEXT DEFAULT 'ECONOMIC',strength INTEGER DEFAULT 1,cost INTEGER DEFAULT 0,attacker_profit INTEGER DEFAULT 0,target_loss INTEGER DEFAULT 0,duration INTEGER DEFAULT 86400,expires_at TEXT,status TEXT DEFAULT 'ACTIVE',created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
 }
 
-async function PLAYER(e,r){
-const q=T(r);
-let p=null;
-if(q){
-try{
-const k=await e.AUTH_KV?.get(`session:${q}`);
-if(k)p=await e.DB.prepare("SELECT * FROM players WHERE id=?").bind(N(k)).first();
-}catch{}
-if(!p)try{p=await e.DB.prepare("SELECT p.* FROM player_sessions s JOIN players p ON p.id=s.player_id WHERE s.token=? LIMIT 1").bind(q).first()}catch{}
-}
-const u=new URL(r.url);
-if(!p&&u.searchParams.get("telegram_id"))p=await e.DB.prepare("SELECT * FROM players WHERE telegram_id=?").bind(u.searchParams.get("telegram_id")).first();
-if(!p&&(u.searchParams.get("player_id")||u.searchParams.get("playerId")))p=await e.DB.prepare("SELECT * FROM players WHERE id=?").bind(N(u.searchParams.get("player_id")||u.searchParams.get("playerId"))).first();
-return p;
+function MULTI(i){return MULT[Math.max(0,Math.min(4,N(i)-1))]||1}
+function WCOST(i){return Math.round(25000*MULTI(i))}
+function MAINT(i){return Math.round(5000*MULTI(i))}
+function OPD(t){return DUR[T(t)]||60}
+function OPP(t){return BASE[T(t)]||15}
+
+async function PLAYER(e){
+ const db=DB(e),kv=KV(e),r=REQ(e);
+ if(!r?.headers||!db)return null;
+ const h=r.headers;
+ let tok=(h.get("authorization")||h.get("x-auth-token")||h.get("x-token")||"").replace(/^Bearer\s+/i,"").trim();
+ let pid=h.get("x-player-id")||"";
+ let tg=h.get("x-telegram-id")||"";
+ if(tok&&kv){
+  try{
+   const x=await kv.get(tok,"json");
+   if(x){pid=x.player_id||x.playerId||pid;tg=x.telegram_id||x.telegramId||tg}
+  }catch{}
+ }
+ let p=null;
+ if(tok)p=await db.prepare(`SELECT p.* FROM player_sessions s JOIN players p ON p.id=s.player_id WHERE s.token=? LIMIT 1`).bind(tok).first().catch(()=>null);
+ if(!p&&tg)p=await db.prepare(`SELECT * FROM players WHERE telegram_id=? LIMIT 1`).bind(String(tg)).first().catch(()=>null);
+ if(!p&&pid)p=await db.prepare(`SELECT * FROM players WHERE id=? LIMIT 1`).bind(N(pid)).first().catch(()=>null);
+ return p||null;
 }
 
-async function REGION(e,id,country){
-if(id){
-const r=await e.DB.prepare("SELECT * FROM tw_war_regions WHERE id=?").bind(N(id)).first();
-if(r)return r;
-}
-if(country){
-const r=await e.DB.prepare("SELECT * FROM tw_war_regions WHERE country_id=? ORDER BY importance DESC LIMIT 1").bind(N(country)).first();
-if(r)return r;
-}
-return null;
+async function WALLET(db,pid){
+ let w=await db.prepare(`SELECT * FROM player_wallets WHERE player_id=?`).bind(N(pid)).first();
+ if(!w){await db.prepare(`INSERT OR IGNORE INTO player_wallets(player_id,money,gold,diamonds) VALUES(?,0,0,0)`).bind(N(pid)).run();w=await db.prepare(`SELECT * FROM player_wallets WHERE player_id=?`).bind(N(pid)).first()}
+ return w||{player_id:N(pid),money:0,gold:0,diamonds:0};
 }
 
-async function SEEDREGIONS(e,country){
-const c=await e.DB.prepare("SELECT COUNT(*) n FROM tw_war_regions WHERE country_id=?").bind(N(country)).first();
-if(N(c?.n)>0)return;
-const names=["پایتخت","منطقه مرکزی","منطقه شرقی","منطقه غربی","منطقه شمالی","منطقه جنوبی"];
-for(let i=0;i<names.length;i++)await e.DB.prepare(
-"INSERT INTO tw_war_regions(country_id,name,code,importance,control,stability) VALUES(?,?,?,?,100,100)"
-).bind(N(country),names[i],`R${i+1}`,100-i*10).run();
+async function MONEY(db,pid,amount){
+ const w=await WALLET(db,pid),n=N(amount);
+ if(N(w.money)<n)return false;
+ await db.prepare(`UPDATE player_wallets SET money=money-?,updated_at=CURRENT_TIMESTAMP WHERE player_id=? AND money>=?`).bind(n,N(pid),n).run();
+ const x=await db.prepare(`SELECT money FROM player_wallets WHERE player_id=?`).bind(N(pid)).first();
+ return N(x?.money)>=0;
 }
 
-function MULT(i){return [0,1,1.5,2,3,4][Math.max(1,Math.min(5,N(i,1)))]||1}
-function COST(i){return Math.round(25000*MULT(i))}
-function MAINT(i){return Math.round(5000*MULT(i))}
-function OPD(t){return{MISSILE:60,SUBMARINE:120,AIR:45,GROUND:90,OFFENSIVE:90,DEFENSIVE:60,RECON:30,SUPPORT:60,LOGISTICS:90,INTELLIGENCE:30,ECONOMIC:60,COUNTER:75}[U(t)]||60}
-function OPBASE(t){return{MISSILE:30,SUBMARINE:28,AIR:25,GROUND:27,OFFENSIVE:25,DEFENSIVE:20,RECON:12,SUPPORT:16,LOGISTICS:14,INTELLIGENCE:15,ECONOMIC:13,COUNTER:22}[U(t)]||15}
-function OPSTATUS(t){return{MISSILE:"در مسیر",SUBMARINE:"در حال نزدیک شدن",AIR:"در مسیر هوایی",GROUND:"در حال پیشروی",OFFENSIVE:"در حال عملیات",DEFENSIVE:"در حال دفاع",RECON:"در حال شناسایی",SUPPORT:"در حال پشتیبانی",LOGISTICS:"در حال انتقال تدارکات",INTELLIGENCE:"در حال جمع‌آوری اطلاعات",ECONOMIC:"در حال فشار اقتصادی",COUNTER:"در حال ضدعملیات"}[U(t)]||"در حال عملیات"}
-
-async function EVENT(e,wid,type,data={}){
-try{
-await e.DB.prepare("INSERT INTO tw_war_events(war_id,type,data,created_at) VALUES(?,?,?,CURRENT_TIMESTAMP)")
-.bind(N(wid),type,JSON.stringify(data)).run();
-try{await newsFromEvent(e,{war_id:wid,type,data})}catch{}
-}catch(err){console.log("WAR_EVENT",String(err?.message||err))}
+async function CREDIT(db,pid,amount){
+ await db.prepare(`INSERT OR IGNORE INTO player_wallets(player_id,money,gold,diamonds) VALUES(?,0,0,0)`).bind(N(pid)).run();
+ await db.prepare(`UPDATE player_wallets SET money=money+?,updated_at=CURRENT_TIMESTAMP WHERE player_id=?`).bind(N(amount),N(pid)).run();
 }
 
-async function WALLET(e,pid){
-return await e.DB.prepare("SELECT * FROM player_wallets WHERE player_id=?").bind(N(pid)).first()
+async function W(db,id){return await db.prepare(`SELECT * FROM tw_wars WHERE id=?`).bind(N(id)).first()}
+async function REGION(db,id){return await db.prepare(`SELECT * FROM tw_war_regions WHERE id=?`).bind(N(id)).first()}
+async function SEEDREGIONS(db,country){
+ const a=(await db.prepare(`SELECT * FROM tw_war_regions WHERE country_id=? ORDER BY id`).bind(N(country.id)).all()).results||[];
+ if(a.length)return a;
+ const names=["پایتخت","منطقه مرکزی","منطقه شرقی","منطقه غربی","منطقه شمالی","منطقه جنوبی"];
+ for(let i=0;i<names.length;i++)await db.prepare(`INSERT INTO tw_war_regions(country_id,name,code,importance) VALUES(?,?,?,?)`).bind(N(country.id),names[i],`${country.code||"REG"}_${i+1}`,i===0?5:3).run();
+ return (await db.prepare(`SELECT * FROM tw_war_regions WHERE country_id=? ORDER BY id`).bind(N(country.id)).all()).results||[];
 }
 
-async function MONEY(e,pid,cost){
-const w=await WALLET(e,pid);
-if(!w||N(w.money)<cost)return null;
-const balance=N(w.money)-cost;
-const r=await e.DB.prepare("UPDATE player_wallets SET money=?,updated_at=CURRENT_TIMESTAMP WHERE player_id=? AND money>=?").bind(balance,N(pid),cost).run();
-if(!r.meta?.changes)return null;
-return balance;
+async function EVENT(e,warId,type,actor,target,data={}){
+ const db=DB(e);
+ const content=JSON.stringify(data);
+ let r;
+ try{
+  r=await db.prepare(`INSERT INTO tw_war_events(war_id,type,actor_country_id,target_country_id,data,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(warId),T(type),actor==null?null:N(actor),target==null?null:N(target),content).run();
+ }catch{
+  try{r=await db.prepare(`INSERT INTO tw_war_events(war_id,event_type,actor_country_id,target_country_id,payload,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(warId),T(type),actor==null?null:N(actor),target==null?null:N(target),content).run()}catch{}
+ }
+ try{await newsFromEvent(e,{war_id:N(warId),event:T(type),actor_country_id:actor,target_country_id:target,data:data})}catch(err){console.log("NEWS_EVENT",err?.message||err)}
+ return r;
 }
 
-async function LOADOUT(e,pid,units){
-if(!Array.isArray(units)||!units.length)return{power:0,used:[]};
-let power=0,used=[];
-for(const x of units){
-const id=N(x.equipment_id||x.item_id);
-const q=Math.max(1,N(x.quantity,1));
-if(!id)continue;
-const inv=await e.DB.prepare("SELECT i.amount,s.damage,s.defense,s.accuracy,s.range_value,s.recon,s.mobility FROM tw_inventory i JOIN tw_store_items s ON s.id=i.item_id WHERE i.player_id=? AND i.item_id=?").bind(N(pid),id).first();
-if(!inv||N(inv.amount)<q)throw new Error("INSUFFICIENT_EQUIPMENT");
-const unit=Math.round((N(inv.damage)+N(inv.defense)+N(inv.accuracy)+N(inv.range_value)+N(inv.recon)+N(inv.mobility))/6);
-power+=unit*q;
-used.push({item_id:id,quantity:q,unit_power:unit,total_power:unit*q});
-}
-for(const x of used){
-const r=await e.DB.prepare("UPDATE tw_inventory SET amount=amount-?,updated_at=CURRENT_TIMESTAMP WHERE player_id=? AND item_id=? AND amount>=?").bind(x.quantity,N(pid),x.item_id,x.quantity).run();
-if(!r.meta?.changes)throw new Error("LOADOUT_CHANGED");
-}
-return{power,used};
+async function TARGETS(e){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ const rows=(await db.prepare(`SELECT id,name,code,flag FROM countries WHERE id!=? ORDER BY name`).bind(N(p.country_id)).all()).results||[];
+ for(const c of rows)c.regions=await SEEDREGIONS(db,c);
+ return J({success:true,countries:rows});
 }
 
-async function CREATE(e,r){
-await SCHEMA(e);
-const p=await PLAYER(e,r);
-if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const b=await B(r);
-const attacker=N(p.country_id);
-const defender=N(b.defender_country_id||b.country_id);
-const intensity=Math.max(1,Math.min(5,N(b.intensity,1)));
-const target=await e.DB.prepare("SELECT * FROM countries WHERE id=?").bind(defender).first();
-if(!attacker||!target||attacker===defender)return J({success:false,error:"INVALID_TARGET"},400);
-await SEEDREGIONS(e,defender);
-const reg=await REGION(e,b.target_region_id,defender);
-const base=COST(intensity),maint=MAINT(intensity),total=base+maint;
-const active=await e.DB.prepare("SELECT id FROM tw_wars WHERE status IN('ACTIVE','PREPARATION','NEGOTIATION','CEASEFIRE') AND ((attacker_country_id=? AND defender_country_id=?) OR(attacker_country_id=? AND defender_country_id=?)) LIMIT 1").bind(attacker,defender,defender,attacker).first();
-if(active)return J({success:false,error:"WAR_ALREADY_EXISTS",war_id:active.id},409);
-const balance=await MONEY(e,p.id,total);
-if(balance===null)return J({success:false,error:"INSUFFICIENT_TREASURY",required:total},400);
-const wc=await COL(e,"tw_wars");
-const fields=[],vals=[];
-const put=(n,v)=>{if(wc.has(n)){fields.push(n);vals.push(v)}};
-put("attacker_country_id",attacker);put("defender_country_id",defender);put("initiator_player_id",p.id);put("status","ACTIVE");put("phase","ACTIVE");put("war_score",0);put("reason",b.reason||"");put("objective",b.objective||"territorial");put("name",b.name||`جنگ ${p.id}-${defender}`);put("intensity",intensity);put("base_cost",base);put("intensity_cost",base-COST(1));put("maintenance_cost",maint);put("total_start_cost",total);put("operation_budget",Math.round(base*MULT(intensity)));put("target_region_id",reg?.id||null);put("war_type",b.war_type||"territorial");put("started_at",new Date().toISOString());put("updated_at",new Date().toISOString());
-const ph=fields.map(x=>x).join(","),qm=fields.map(()=>"?").join(",");
-const wr=await e.DB.prepare(`INSERT INTO tw_wars(${ph}) VALUES(${qm})`).bind(...vals).run();
-const wid=wr.meta.last_row_id;
-await e.DB.prepare("INSERT OR IGNORE INTO tw_war_region_progress(war_id,region_id) VALUES(?,?)").bind(wid,reg?.id||0).run();
-try{await e.DB.prepare("INSERT OR IGNORE INTO tw_war_fronts(war_id,name,side,pressure,control,activity) VALUES(?,?,?,?,?,?)").bind(wid,"جبهه اصلی","ATTACKER",0,0,0).run()}catch{}
-try{await e.DB.prepare("INSERT INTO tw_economy_transactions(player_id,type,amount,balance_after,description,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)").bind(p.id,"WAR_START",-total,balance,`هزینه آغاز جنگ ${wid}`).run()}catch{}
-await EVENT(e,wid,"WAR_DECLARED",{attacker_country_id:attacker,defender_country_id:defender,target_region_id:reg?.id||null,intensity});
-return J({success:true,war_id:wid,attacker_country_id:attacker,defender_country_id:defender,target_region:reg,cost:{base_cost:base,intensity_cost:base-COST(1),maintenance_cost:maint,total_start_cost:total},balance});
+async function ESTIMATE(e){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ const b=await B(e),cid=N(b.target_country_id||b.country_id),i=Math.max(1,Math.min(5,N(b.intensity)||1));
+ const c=await db.prepare(`SELECT * FROM countries WHERE id=?`).bind(cid).first();
+ if(!c)return J({success:false,error:"کشور هدف پیدا نشد"},404);
+ const rs=await SEEDREGIONS(db,c),rid=N(b.region_id||b.target_region_id)||N(rs[0]?.id);
+ return J({success:true,target_country:c,regions:rs,target_region_id:rid,intensity:i,cost:{start:WCOST(i),maintenance:MAINT(i),total:WCOST(i)+MAINT(i)},predicted:{pressure:Math.round(10*MULTI(i)),duration_seconds:90+Math.round(30*MULTI(i))}});
 }
 
-async function TARGETS(e,r){
-await SCHEMA(e);
-const p=await PLAYER(e,r);
-if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const rows=(await e.DB.prepare("SELECT id,name,code,flag,treasury,population FROM countries WHERE id<>? ORDER BY name").bind(N(p.country_id)).all()).results||[];
-for(const x of rows)await SEEDREGIONS(e,x.id);
-for(const x of rows)x.regions=(await e.DB.prepare("SELECT id,name,importance,control,stability,status FROM tw_war_regions WHERE country_id=? ORDER BY importance DESC").bind(x.id).all()).results||[];
-return J({success:true,targets:rows});
+async function CREATE(e){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ if(!p.country_id)return J({success:false,error:"ابتدا کشور خود را انتخاب کنید"},400);
+ const b=await B(e),dc=N(b.target_country_id||b.country_id),i=Math.max(1,Math.min(5,N(b.intensity)||1));
+ if(!dc||dc===N(p.country_id))return J({success:false,error:"کشور هدف نامعتبر است"},400);
+ const target=await db.prepare(`SELECT * FROM countries WHERE id=?`).bind(dc).first();
+ if(!target)return J({success:false,error:"کشور هدف پیدا نشد"},404);
+ const regs=await SEEDREGIONS(db,target),rid=N(b.region_id||b.target_region_id)||N(regs[0]?.id);
+ const reg=await REGION(db,rid);
+ if(!reg||N(reg.country_id)!==dc)return J({success:false,error:"منطقه هدف نامعتبر است"},400);
+ const active=await db.prepare(`SELECT id FROM tw_wars WHERE status IN ('ACTIVE','PENDING') AND ((attacker_country_id=? AND defender_country_id=?) OR (attacker_country_id=? AND defender_country_id=?)) LIMIT 1`).bind(N(p.country_id),dc,dc,N(p.country_id)).first();
+ if(active)return J({success:false,error:"این دو کشور در حال حاضر درگیر جنگ هستند",war_id:N(active.id)},409);
+ const start=WCOST(i),maint=MAINT(i),total=start+maint;
+ const wlt=await WALLET(db,p.id);
+ if(N(wlt.money)<total)return J({success:false,error:"موجودی کافی نیست",required:total,balance:N(wlt.money)},400);
+ await MONEY(db,p.id,total);
+ let r;
+ try{
+  r=await db.prepare(`INSERT INTO tw_wars(attacker_country_id,defender_country_id,status,intensity,base_cost,intensity_cost,maintenance_cost,total_start_cost,operation_budget,target_region_id,war_type,started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(p.country_id),dc,"ACTIVE",i,25000,start,maint,total,Math.round(start*2),rid,String(b.war_type||"STANDARD"),new Date().toISOString()).run();
+ }catch(err){
+  await CREDIT(db,p.id,total);
+  return J({success:false,error:"WAR_CREATE_FAILED",message:err?.message||String(err)},500);
+ }
+ const id=N(r?.meta?.last_row_id);
+ try{await db.prepare(`INSERT OR IGNORE INTO tw_war_region_progress(war_id,region_id,pressure,advance,conflict,occupation,stability,attacker_control,defender_control,status) VALUES(?,?,0,0,0,0,0,0,100,'CONTROLLED')`).bind(id,rid).run()}catch{}
+ try{await db.prepare(`INSERT OR IGNORE INTO tw_war_scores(war_id,country_id,score,momentum,supply,stability) VALUES(?,?,0,0,100,100),(?,?,0,0,100,100)`).bind(id,N(p.country_id),id,dc).run()}catch{}
+ try{await db.prepare(`INSERT OR IGNORE INTO tw_war_commanders(war_id,player_id,country_id,role,created_at) VALUES(?,?,?,'COMMANDER',CURRENT_TIMESTAMP)`).bind(id,N(p.id),N(p.country_id)).run()}catch{}
+ try{await db.prepare(`INSERT INTO player_wallets(player_id,money) VALUES(?,?) ON CONFLICT(player_id) DO UPDATE SET money=money`).bind(N(p.id),N(wlt.money)-total).run()}catch{}
+ try{await db.prepare(`INSERT INTO tw_economy_transactions(player_id,type,amount,balance_after,description,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(p.id),"WAR_START",-total,N(wlt.money)-total,`هزینه آغاز جنگ ${id}`).run()}catch{}
+ await EVENT(e,id,"WAR_DECLARED",p.country_id,dc,{intensity:i,region_id:rid,cost:total});
+ return J({success:true,war_id:id,intensity:i,target_region:reg,cost:{start,maintenance,total}});
 }
 
-async function ESTIMATE(e,r){
-const p=await PLAYER(e,r);if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const b=await B(r),i=Math.max(1,Math.min(5,N(b.intensity,1))),d=N(b.defender_country_id||b.country_id);
-const target=await e.DB.prepare("SELECT id,name,treasury,population FROM countries WHERE id=?").bind(d).first();
-const reg=await REGION(e,b.target_region_id,d);
-const wallet=await WALLET(e,p.id);
-const base=COST(i),maint=MAINT(i);
-return J({success:true,allowed:!!target&&d!==N(p.country_id)&&N(wallet?.money)>=base+maint,target,region:reg,treasury:N(wallet?.money),cost:{base_cost:base,intensity_cost:base-COST(1),maintenance_cost:maint,total_start_cost:base+maint},intensity:i,predicted:{pressure:Math.min(100,15*i),estimated_duration_minutes:10+i*5}});
+async function LOADOUT(e,pid,loadout){
+ const db=DB(e),arr=Array.isArray(loadout)?loadout:[];
+ if(!arr.length)return{power:0,units:[]};
+ const units=[],updates=[];
+ for(const x of arr){
+  const item=await db.prepare(`SELECT * FROM tw_store_items WHERE id=? AND active=1`).bind(N(x.item_id||x.id)).first();
+  const amount=Math.max(1,N(x.amount)||1);
+  if(!item)return{error:"تجهیزات نامعتبر است"};
+  const inv=await db.prepare(`SELECT amount FROM tw_inventory WHERE player_id=? AND item_id=?`).bind(N(pid),N(item.id)).first();
+  if(N(inv?.amount)<amount)return{error:`تعداد کافی از ${item.name} موجود نیست`};
+  const power=Math.round((N(item.damage)+N(item.defense)+N(item.accuracy)+N(item.range_value))/4);
+  units.push({item,amount,power});
+  updates.push({id:N(item.id),amount});
+ }
+ for(const x of updates)await db.prepare(`UPDATE tw_inventory SET amount=amount-?,updated_at=CURRENT_TIMESTAMP WHERE player_id=? AND item_id=? AND amount>=?`).bind(x.amount,N(pid),x.id,x.amount).run();
+ return{power:units.reduce((a,x)=>a+x.power*x.amount,0),units};
 }
 
-async function RESOLVE(e,op,w){
-const m=JSONSAFE(op.metadata,{});
-if(U(op.status)!=="PENDING"||N(m.resolve_at)>NOW())return null;
-const side=U(m.side||"ATTACKER"),delta=N(m.power,OPBASE(op.type));
-const score=await e.DB.prepare("SELECT * FROM tw_war_scores WHERE war_id=?").bind(w.id).all();
-const s=(score.results||[]).find(x=>U(x.side)===side);
-if(s)await e.DB.prepare("UPDATE tw_war_scores SET score=score+?,momentum=MIN(100,momentum+?),supply=MAX(0,supply-?),stability=MAX(0,stability-?) WHERE id=?").bind(Math.round(delta),Math.round(delta/3),N(m.supply_cost),Math.round(delta/5),s.id).run();
-if(m.region_id){
-const rp=await e.DB.prepare("SELECT * FROM tw_war_region_progress WHERE war_id=? AND region_id=?").bind(w.id,N(m.region_id)).first();
-if(rp){
-let ac=N(rp.attacker_control),dc=N(rp.defender_control),pr=N(rp.pressure);
-if(side==="ATTACKER"){ac=Math.min(100,ac+Math.max(1,Math.round(delta/4)));dc=Math.max(0,100-ac);pr=Math.min(100,pr+Math.round(delta/3))}
-else{ac=Math.max(0,ac-Math.max(1,Math.round(delta/5)));dc=Math.min(100,100-ac);pr=Math.max(0,pr-Math.round(delta/4))}
-let status=ac>=100?"CAPTURED":ac>=75?"OCCUPIED":ac>=40?"CONTESTED":ac>0?"ADVANCING":"CONTROLLED";
-await e.DB.prepare("UPDATE tw_war_region_progress SET attacker_control=?,defender_control=?,pressure=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE war_id=? AND region_id=?").bind(ac,dc,pr,status,w.id,rp.region_id).run();
-if(status==="CAPTURED")await EVENT(e,w.id,"REGION_CAPTURED",{region_id:rp.region_id,side});
-else if(status==="OCCUPIED")await EVENT(e,w.id,"REGION_OCCUPIED",{region_id:rp.region_id,side});
-else await EVENT(e,w.id,"FRONT_ADVANCED",{region_id:rp.region_id,side,attacker_control:ac});
-}
-}
-const nm={...m,completed_at:NOW()};
-await e.DB.prepare("UPDATE tw_war_operations SET status='COMPLETED',metadata=? WHERE id=?").bind(JSON.stringify(nm),op.id).run();
-await EVENT(e,w.id,"OPERATION_COMPLETED",{operation_id:op.id,type:op.type,side,power:delta});
-return true;
+async function RESOLVE(e,op){
+ const db=DB(e);
+ const w=await W(db,op.war_id);
+ if(!w)return;
+ const m=JSONSAFE(op.meta,{});
+ const now=NOW();
+ if(now<N(m.resolve_at))return;
+ const side=N(op.country_id)===N(w.attacker_country_id)?"A":"D";
+ const prog=await db.prepare(`SELECT * FROM tw_war_region_progress WHERE war_id=? AND region_id=?`).bind(N(w.id),N(op.region_id||w.target_region_id)).first();
+ if(!prog)return;
+ const intensity=MULTI(w.intensity);
+ const equipmentPower=N(m.equipment_power);
+ const delta=Math.max(2,Math.round((N(op.power)+equipmentPower/3)*0.12*intensity));
+ let a=N(prog.attacker_control),d=N(prog.defender_control),pressure=N(prog.pressure),advance=N(prog.advance),conflict=N(prog.conflict),occupation=N(prog.occupation),stability=N(prog.stability);
+ if(side==="A"){a=Math.min(100,a+delta);d=Math.max(0,100-a);pressure=Math.min(100,pressure+delta);advance=Math.min(100,advance+Math.round(delta*.7));conflict=Math.min(100,conflict+Math.round(delta*.5));if(a>=40)occupation=Math.min(100,occupation+Math.round(delta*.5));if(a>=75)stability=Math.min(100,stability+Math.round(delta*.35))}
+ else{a=Math.max(0,a-Math.round(delta*.65));d=Math.min(100,100-a);pressure=Math.max(0,pressure-Math.round(delta*.5));stability=Math.max(0,stability-Math.round(delta*.2))}
+ let status=a>=100?"CAPTURED":a>=75?"OCCUPIED":a>=40?"CONTESTED":a>0?"ADVANCING":"CONTROLLED";
+ await db.prepare(`UPDATE tw_war_region_progress SET pressure=?,advance=?,conflict=?,occupation=?,stability=?,attacker_control=?,defender_control=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(pressure,advance,conflict,occupation,stability,a,d,status,N(prog.id)).run();
+ if(status!==prog.status)await EVENT(e,w.id,status==="CAPTURED"?"REGION_CAPTURED":status==="OCCUPIED"?"REGION_OCCUPIED":"FRONT_ADVANCED",op.country_id,w.defender_country_id,{region_id:N(op.region_id||w.target_region_id),control:a,status});
+ await db.prepare(`UPDATE tw_war_operations SET status='COMPLETED',completed_at=CURRENT_TIMESTAMP WHERE id=?`).bind(N(op.id)).run();
+ await EVENT(e,w.id,"OPERATION_COMPLETED",op.country_id,side==="A"?w.defender_country_id:w.attacker_country_id,{operation_id:N(op.id),type:op.type,region_id:N(op.region_id||w.target_region_id),control:a,status});
 }
 
-async function RESOLVE_PENDING(e,wid){
-const w=await e.DB.prepare("SELECT * FROM tw_wars WHERE id=?").bind(N(wid)).first();
-if(!w)return;
-const rows=(await e.DB.prepare("SELECT * FROM tw_war_operations WHERE war_id=? AND status='PENDING'").bind(N(wid)).all()).results||[];
-for(const op of rows)try{await RESOLVE(e,op,w)}catch(err){console.log("RESOLVE",String(err?.message||err))}
+async function RESOLVE_PENDING(e,id){
+ const db=DB(e);
+ const rows=(await db.prepare(`SELECT * FROM tw_war_operations WHERE war_id=? AND status='PENDING' ORDER BY id ASC`).bind(N(id)).all()).results||[];
+ for(const op of rows)await RESOLVE(e,op);
 }
 
-function VIEW(o){
-const m=JSONSAFE(o.metadata,{});
-const left=Math.max(0,Math.ceil((N(m.resolve_at)-NOW())/1000));
-const dur=Math.max(1,N(m.duration_seconds,60));
-return{...o,remaining_seconds:left,progress:Math.max(0,Math.min(100,Math.round((1-left/dur)*100))),status_label:left>0?(m.status_label||OPSTATUS(o.type)):"تکمیل شد"};
+async function OP(e,id,body=null){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ const w=await W(db,id);
+ if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
+ await RESOLVE_PENDING(e,id);
+ if(!["ACTIVE","PENDING"].includes(T(w.status)))return J({success:false,error:"جنگ فعال نیست"},400);
+ if(N(p.country_id)!==N(w.attacker_country_id)&&N(p.country_id)!==N(w.defender_country_id))return J({success:false,error:"شما عضو این جنگ نیستید"},403);
+ const b=body||await B(e),type=T(b.type||"OFFENSIVE"),rid=N(b.region_id||b.target_region_id)||N(w.target_region_id),i=Math.max(1,Math.min(5,N(b.intensity)||N(w.intensity)||1));
+ if(!DUR[type])return J({success:false,error:"نوع عملیات نامعتبر است"},400);
+ const reg=await REGION(db,rid);
+ if(!reg)return J({success:false,error:"منطقه پیدا نشد"},404);
+ const load=await LOADOUT(e,p.id,b.loadout||[]);
+ if(load.error)return J({success:false,error:load.error},400);
+ const cost=Math.round((3000+OPP(type)*200)*MULTI(i));
+ const wallet=await WALLET(db,p.id);
+ if(N(wallet.money)<cost)return J({success:false,error:"موجودی کافی نیست",required:cost,balance:N(wallet.money)},400);
+ await MONEY(db,p.id,cost);
+ const started=NOW(),resolve=started+OPD(type)*1000;
+ let r;
+ try{
+  r=await db.prepare(`INSERT INTO tw_war_operations(war_id,country_id,region_id,type,status,power,intensity,started_at,resolve_at,meta) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(N(id),N(p.country_id),rid,type,"PENDING",OPP(type),i,new Date(started).toISOString(),new Date(resolve).toISOString(),JSON.stringify({resolve_at:resolve,equipment_power:load.power,status:STATUS[type],cost})).run();
+ }catch(err){
+  await CREDIT(db,p.id,cost);
+  return J({success:false,error:"OPERATION_CREATE_FAILED",message:err?.message||String(err)},500);
+ }
+ const oid=N(r?.meta?.last_row_id);
+ for(const u of load.units)try{await db.prepare(`INSERT INTO tw_war_operation_units(operation_id,item_id,amount,power) VALUES(?,?,?,?)`).bind(oid,N(u.item.id),u.amount,u.power).run()}catch{}
+ try{await db.prepare(`INSERT INTO tw_economy_transactions(player_id,type,amount,balance_after,description,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(p.id),"WAR_OPERATION",-cost,N(wallet.money)-cost,`عملیات ${type}`).run()}catch{}
+ await EVENT(e,id,"OPERATION_STARTED",p.country_id,N(p.country_id)===N(w.attacker_country_id)?w.defender_country_id:w.attacker_country_id,{operation_id:oid,type,region_id:rid,intensity:i,resolve_at:resolve});
+ return J({success:true,operation_id:oid,type,status:"PENDING",status_label:STATUS[type],remaining_seconds:OPD(type),cost,region:reg,equipment_power:load.power});
 }
 
-async function OPS(e,r,wid){
-const p=await PLAYER(e,r);if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const w=await e.DB.prepare("SELECT * FROM tw_wars WHERE id=?").bind(N(wid)).first();
-if(!w)return J({success:false,error:"WAR_NOT_FOUND"},404);
-await RESOLVE_PENDING(e,wid);
-const rows=(await e.DB.prepare("SELECT * FROM tw_war_operations WHERE war_id=? ORDER BY id DESC").bind(N(wid)).all()).results||[];
-return J({success:true,operations:rows.map(VIEW)});
+async function OPS(e,id){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ await RESOLVE_PENDING(e,id);
+ const rows=(await db.prepare(`SELECT o.*,r.name region_name FROM tw_war_operations o LEFT JOIN tw_war_regions r ON r.id=o.region_id WHERE o.war_id=? ORDER BY o.id DESC LIMIT 100`).bind(N(id)).all()).results||[];
+ const now=NOW();
+ for(const x of rows){
+  const m=JSONSAFE(x.meta,{});
+  x.remaining_seconds=x.status==="PENDING"?Math.max(0,Math.ceil((N(m.resolve_at)-now)/1000)):0;
+  x.status_label=x.status==="PENDING"?(STATUS[T(x.type)]||"در حال اجرا"):x.status==="COMPLETED"?"تکمیل شد":"لغو شد";
+ }
+ return J({success:true,operations:rows});
 }
 
-async function OP(e,r,wid){
-const p=await PLAYER(e,r);if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const w=await e.DB.prepare("SELECT * FROM tw_wars WHERE id=?").bind(N(wid)).first();
-if(!w)return J({success:false,error:"WAR_NOT_FOUND"},404);
-await RESOLVE_PENDING(e,wid);
-const b=await B(r),type=U(b.operation_type||b.type);
-const allowed=["MISSILE","SUBMARINE","AIR","GROUND","OFFENSIVE","DEFENSIVE","RECON","SUPPORT","LOGISTICS","INTELLIGENCE","ECONOMIC","COUNTER"];
-if(!allowed.includes(type))return J({success:false,error:"INVALID_OPERATION"},400);
-const own=N(p.country_id)===N(w.attacker_country_id)?"ATTACKER":"DEFENDER";
-const d=OPD(type),base=OPBASE(type),units=await LOADOUT(e,p.id,b.units||[]);
-const power=base+Math.round(units.power/10);
-const supplyCost=Math.max(2,Math.round(power/8));
-const ecoCost=Math.max(100,Math.round(power*20*MULT(w.intensity)));
-const wallet=await WALLET(e,p.id);
-if(N(wallet?.money)<ecoCost)return J({success:false,error:"INSUFFICIENT_FUNDS",required:ecoCost},400);
-await e.DB.prepare("UPDATE player_wallets SET money=money-?,updated_at=CURRENT_TIMESTAMP WHERE player_id=? AND money>=?").bind(ecoCost,p.id,ecoCost).run();
-const started=NOW(),resolve=started+d*1000;
-const metadata={started_at:started,resolve_at:resolve,duration_seconds:d,status_label:OPSTATUS(type),side:own,power,supply_cost:supplyCost,economy_cost:ecoCost,region_id:N(b.region_id||w.target_region_id),equipment:units.used};
-const rr=await e.DB.prepare("INSERT INTO tw_war_operations(war_id,player_id,type,status,power,metadata,created_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP)").bind(wid,p.id,type,"PENDING",power,JSON.stringify(metadata)).run();
-const oid=rr.meta.last_row_id;
-for(const x of units.used)await e.DB.prepare("INSERT INTO tw_war_operation_units(operation_id,player_id,item_id,quantity,unit_power,total_power) VALUES(?,?,?,?,?,?)").bind(oid,p.id,x.item_id,x.quantity,x.unit_power,x.total_power).run();
-await EVENT(e,wid,"OPERATION_STARTED",{operation_id:oid,type,side:own,region_id:metadata.region_id,power});
-return J({success:true,operation:VIEW({id:oid,war_id:wid,player_id:p.id,type,status:"PENDING",power,metadata:JSON.stringify(metadata)})});
+async function VIEW(e,id){
+ const db=DB(e),w=await W(db,id);
+ if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
+ await RESOLVE_PENDING(e,id);
+ const regions=(await db.prepare(`SELECT rp.*,r.name region_name,r.code region_code FROM tw_war_region_progress rp LEFT JOIN tw_war_regions r ON r.id=rp.region_id WHERE rp.war_id=?`).bind(N(id)).all()).results||[];
+ return J({success:true,war:await W(db,id),regions});
 }
 
-async function SANCTION(e,r){
-const p=await PLAYER(e,r);if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const b=await B(r),target=N(b.target_country_id),strength=Math.max(1,Math.min(5,N(b.strength,1)));
-if(!target||target===N(p.country_id))return J({success:false,error:"INVALID_TARGET"},400);
-const cost=10000*strength,profit=Math.round(cost*.35),loss=Math.round(cost*.5);
-const bal=await MONEY(e,p.id,cost);
-if(bal===null)return J({success:false,error:"INSUFFICIENT_TREASURY",required:cost},400);
-const dur=Math.max(3600,N(b.duration,86400)),exp=new Date(NOW()+dur*1000).toISOString();
-const q=await e.DB.prepare("INSERT INTO tw_war_sanctions(issuer_country_id,target_country_id,strength,duration,attacker_profit,target_loss,expires_at) VALUES(?,?,?,?,?,?,?)").bind(N(p.country_id),target,strength,dur,profit,loss,exp).run();
-try{await e.DB.prepare("INSERT INTO tw_economy_transactions(player_id,type,amount,balance_after,description,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)").bind(p.id,"SANCTION",-cost,bal,`هزینه تحریم کشور ${target}`).run()}catch{}
-return J({success:true,sanction_id:q.meta.last_row_id,cost,attacker_profit:profit,target_loss:loss,strength,expires_at:exp,balance:bal});
-}
-
-async function UNSANCTION(e,r,id){
-const p=await PLAYER(e,r);if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const x=await e.DB.prepare("SELECT * FROM tw_war_sanctions WHERE id=? AND issuer_country_id=? AND status='ACTIVE'").bind(N(id),N(p.country_id)).first();
-if(!x)return J({success:false,error:"SANCTION_NOT_FOUND"},404);
-await e.DB.prepare("UPDATE tw_war_sanctions SET status='CANCELLED' WHERE id=?").bind(N(id)).run();
-return J({success:true,sanction_id:x.id,status:"CANCELLED"});
-}
-
-async function SUMMARY(e,r,wid){
-const p=await PLAYER(e,r);if(!p)return J({success:false,error:"AUTH_REQUIRED"},401);
-const w=await e.DB.prepare("SELECT * FROM tw_wars WHERE id=?").bind(N(wid)).first();
-if(!w)return J({success:false,error:"WAR_NOT_FOUND"},404);
-await RESOLVE_PENDING(e,wid);
-const regions=(await e.DB.prepare("SELECT rp.*,r.name,r.importance FROM tw_war_region_progress rp JOIN tw_war_regions r ON r.id=rp.region_id WHERE rp.war_id=?").bind(N(wid)).all()).results||[];
-const events=(await e.DB.prepare("SELECT * FROM tw_war_events WHERE war_id=? ORDER BY id DESC LIMIT 100").bind(N(wid)).all()).results||[];
-const ops=(await e.DB.prepare("SELECT * FROM tw_war_operations WHERE war_id=? ORDER BY id DESC LIMIT 100").bind(N(wid)).all()).results||[];
-const sanctions=(await e.DB.prepare("SELECT * FROM tw_war_sanctions WHERE status='ACTIVE' AND (issuer_country_id=? OR target_country_id=?)").bind(N(w.attacker_country_id),N(w.defender_country_id)).all()).results||[];
-return J({success:true,war:w,regions:regions,operations:operations,events:events,sanctions:sanctions});
+async function SUMMARY(e,id){
+ const db=DB(e),w=await W(db,id);
+ if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
+ await RESOLVE_PENDING(e,id);
+ const regions=(await db.prepare(`SELECT rp.*,r.name region_name,r.code region_code FROM tw_war_region_progress rp LEFT JOIN tw_war_regions r ON r.id=rp.region_id WHERE rp.war_id=?`).bind(N(id)).all()).results||[];
+ const operations=(await db.prepare(`SELECT * FROM tw_war_operations WHERE war_id=? ORDER BY id DESC LIMIT 100`).bind(N(id)).all()).results||[];
+ const events=(await db.prepare(`SELECT * FROM tw_war_events WHERE war_id=? ORDER BY id DESC LIMIT 100`).bind(N(id)).all()).results||[];
+const sanctions=(await db.prepare(`SELECT * FROM tw_war_sanctions WHERE status='ACTIVE' AND (issuer_country_id=? OR target_country_id=?)`).bind(N(w.attacker_country_id),N(w.defender_country_id)).all()).results||[];
+return J({success:true,war:await W(db,id),regions,operations,events,sanctions});
 }
 
 async function LIST(e){
- const p=await PLAYER(e);
+ const db=DB(e),p=await PLAYER(e);
  if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
- const rows=(await e.DB.prepare(`
-  SELECT w.*,
-  ac.name attacker_name,ac.code attacker_code,ac.flag attacker_flag,
-  dc.name defender_name,dc.code defender_code,dc.flag defender_flag
-  FROM tw_wars w
-  LEFT JOIN countries ac ON ac.id=w.attacker_country_id
-  LEFT JOIN countries dc ON dc.id=w.defender_country_id
-  WHERE w.status IN ('ACTIVE','PENDING')
-  AND (w.attacker_country_id=? OR w.defender_country_id=?)
-  ORDER BY w.id DESC
- `).bind(N(p.country_id),N(p.country_id)).all()).results||[];
+ const rows=(await db.prepare(`SELECT w.*,ac.name attacker_name,ac.code attacker_code,ac.flag attacker_flag,dc.name defender_name,dc.code defender_code,dc.flag defender_flag FROM tw_wars w LEFT JOIN countries ac ON ac.id=w.attacker_country_id LEFT JOIN countries dc ON dc.id=w.defender_country_id WHERE w.status IN ('ACTIVE','PENDING') AND (w.attacker_country_id=? OR w.defender_country_id=?) ORDER BY w.id DESC`).bind(N(p.country_id),N(p.country_id)).all()).results||[];
  return J({success:true,wars:rows});
 }
 
-async function BATTLE(e,id){
- const p=await PLAYER(e);
- if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
- const w=await W(e.DB,id);
- if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- await RESOLVE_PENDING(e,w.id);
-
- const type=String((await B(e))?.type||"OFFENSIVE").toUpperCase();
-
- const allowed=[
-  "MISSILE",
-  "SUBMARINE",
-  "AIR",
-  "GROUND",
-  "OFFENSIVE",
-  "DEFENSIVE",
-  "RECON",
-  "SUPPORT",
-  "LOGISTICS",
-  "INTELLIGENCE",
-  "ECONOMIC",
-  "COUNTER"
- ];
-
- if(!allowed.includes(type)){
-  return J({success:false,error:"نوع عملیات نامعتبر است"},400);
- }
-
- return await OP(e,w.id,{
-  type:type,
-  region_id:(await B(e))?.region_id||w.target_region_id,
-  intensity:(await B(e))?.intensity||w.intensity||1,
-  loadout:(await B(e))?.loadout||[]
- });
-}
-
 async function FRONT(e,id){
- const w=await W(e.DB,id);
+ const db=DB(e),w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- await RESOLVE_PENDING(e,id);
-
- const fronts=(await e.DB.prepare(`
-  SELECT f.*,
-  r.name region_name,
-  r.code region_code
-  FROM tw_war_fronts f
-  LEFT JOIN tw_war_regions r ON r.id=f.region_id
-  WHERE f.war_id=?
-  ORDER BY f.id ASC
- `).bind(N(id)).all()).results||[];
-
- return J({success:true,fronts:fronts});
+ const rows=(await db.prepare(`SELECT f.*,r.name region_name,r.code region_code FROM tw_war_fronts f LEFT JOIN tw_war_regions r ON r.id=f.region_id WHERE f.war_id=? ORDER BY f.id`).bind(N(id)).all()).results||[];
+ return J({success:true,fronts:rows});
 }
 
 async function OBJECTIVES(e,id){
- const w=await W(e.DB,id);
+ const db=DB(e),w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- const rows=(await e.DB.prepare(`
-  SELECT *
-  FROM tw_war_objectives
-  WHERE war_id=?
-  ORDER BY id ASC
- `).bind(N(id)).all()).results||[];
-
+ const rows=(await db.prepare(`SELECT * FROM tw_war_objectives WHERE war_id=? ORDER BY id`).bind(N(id)).all()).results||[];
  return J({success:true,objectives:rows});
 }
 
 async function COMMANDERS(e,id){
- const w=await W(e.DB,id);
+ const db=DB(e),w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- const rows=(await e.DB.prepare(`
-  SELECT wc.*,
-  p.username,
-  c.name country_name,
-  c.flag country_flag
-  FROM tw_war_commanders wc
-  LEFT JOIN players p ON p.id=wc.player_id
-  LEFT JOIN countries c ON c.id=wc.country_id
-  WHERE wc.war_id=?
-  ORDER BY wc.id ASC
- `).bind(N(id)).all()).results||[];
-
+ const rows=(await db.prepare(`SELECT wc.*,p.username,c.name country_name,c.flag country_flag FROM tw_war_commanders wc LEFT JOIN players p ON p.id=wc.player_id LEFT JOIN countries c ON c.id=wc.country_id WHERE wc.war_id=? ORDER BY wc.id`).bind(N(id)).all()).results||[];
  return J({success:true,commanders:rows});
 }
 
 async function SCORE(e,id){
- const w=await W(e.DB,id);
+ const db=DB(e),w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- const rows=(await e.DB.prepare(`
-  SELECT ws.*,
-  c.name country_name,
-  c.code country_code,
-  c.flag country_flag
-  FROM tw_war_scores ws
-  LEFT JOIN countries c ON c.id=ws.country_id
-  WHERE ws.war_id=?
-  ORDER BY ws.score DESC
- `).bind(N(id)).all()).results||[];
-
+ const rows=(await db.prepare(`SELECT ws.*,c.name country_name,c.code country_code,c.flag country_flag FROM tw_war_scores ws LEFT JOIN countries c ON c.id=ws.country_id WHERE ws.war_id=? ORDER BY ws.score DESC`).bind(N(id)).all()).results||[];
  return J({success:true,scores:rows});
 }
 
 async function TIMELINE(e,id){
- const w=await W(e.DB,id);
+ const db=DB(e),w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
  await RESOLVE_PENDING(e,id);
-
- const rows=(await e.DB.prepare(`
-  SELECT *
-  FROM tw_war_events
-  WHERE war_id=?
-  ORDER BY id DESC
-  LIMIT 200
- `).bind(N(id)).all()).results||[];
-
+ const rows=(await db.prepare(`SELECT * FROM tw_war_events WHERE war_id=? ORDER BY id DESC LIMIT 200`).bind(N(id)).all()).results||[];
  return J({success:true,events:rows});
 }
 
 async function NEWS(e,id){
- const w=await W(e.DB,id);
+ const db=DB(e),w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- const rows=(await e.DB.prepare(`
-  SELECT *
-  FROM news
-  WHERE type='war'
-  AND (
-   country_id=? OR
-   country_id=? OR
-   content LIKE ?
-  )
-  ORDER BY id DESC
-  LIMIT 100
- `).bind(
-  N(w.attacker_country_id),
-  N(w.defender_country_id),
-  `%${String(id)}%`
- ).all()).results||[];
-
+ const rows=(await db.prepare(`SELECT * FROM news WHERE type='war' AND (country_id=? OR country_id=? OR content LIKE ?) ORDER BY id DESC LIMIT 100`).bind(N(w.attacker_country_id),N(w.defender_country_id),`%${id}%`).all()).results||[];
  return J({success:true,news:rows});
 }
 
-async function PEACE(e,id){
- const p=await PLAYER(e);
+async function JOIN(e,id){
+ const db=DB(e),p=await PLAYER(e);
  if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
-
- const w=await W(e.DB,id);
+ const w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
+ if(N(p.country_id)!==N(w.attacker_country_id)&&N(p.country_id)!==N(w.defender_country_id))return J({success:false,error:"کشور شما در این جنگ حضور ندارد"},403);
+ await db.prepare(`INSERT OR IGNORE INTO tw_war_commanders(war_id,player_id,country_id,role,created_at) VALUES(?,?,?,'COMMANDER',CURRENT_TIMESTAMP)`).bind(N(id),N(p.id),N(p.country_id)).run();
+ return J({success:true,joined:true,war_id:N(id)});
+}
 
- const b=await B(e);
+async function LEAVE(e,id){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ await db.prepare(`DELETE FROM tw_war_commanders WHERE war_id=? AND player_id=?`).bind(N(id),N(p.id)).run();
+ return J({success:true});
+}
 
- const proposer=N(p.country_id);
- const receiver=
-  proposer===N(w.attacker_country_id)
-   ?N(w.defender_country_id)
-   :N(w.attacker_country_id);
-
- if(proposer!==N(w.attacker_country_id)&&proposer!==N(w.defender_country_id)){
-  return J({success:false,error:"شما عضو این جنگ نیستید"},403);
- }
-
- const status=String(b.status||"PROPOSED").toUpperCase();
-
- const r=await e.DB.prepare(`
-  INSERT INTO tw_war_peace
-  (war_id,proposer_country_id,receiver_country_id,status,terms,created_at)
-  VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)
- `).bind(
-  N(id),
-  proposer,
-  receiver,
-  status,
-  JSON.stringify(b.terms||{})
- ).run();
-
- await EVENT(
-  e,
-  id,
-  "PEACE_PROPOSED",
-  proposer,
-  receiver,
-  {
-   status:status,
-   terms:b.terms||{}
-  }
- );
-
- return J({
-  success:true,
-  peace_id:r.meta?.last_row_id||null,
-  status:status
- });
+async function PEACE(e,id){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ const w=await W(db,id),b=await B(e);
+ if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
+ if(N(p.country_id)!==N(w.attacker_country_id)&&N(p.country_id)!==N(w.defender_country_id))return J({success:false,error:"عضو جنگ نیستید"},403);
+ const receiver=N(p.country_id)===N(w.attacker_country_id)?N(w.defender_country_id):N(w.attacker_country_id);
+ const r=await db.prepare(`INSERT INTO tw_war_peace(war_id,proposer_country_id,receiver_country_id,status,terms,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(id),N(p.country_id),receiver,"PROPOSED",JSON.stringify(b.terms||{})).run();
+ await EVENT(e,id,"PEACE_PROPOSED",p.country_id,receiver,{peace_id:N(r?.meta?.last_row_id)});
+ return J({success:true,peace_id:N(r?.meta?.last_row_id)});
 }
 
 async function PEACELIST(e,id){
- const w=await W(e.DB,id);
+ const db=DB(e),w=await W(db,id);
  if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- const rows=(await e.DB.prepare(`
-  SELECT wp.*,
-  pc.name proposer_name,
-  rc.name receiver_name
-  FROM tw_war_peace wp
-  LEFT JOIN countries pc ON pc.id=wp.proposer_country_id
-  LEFT JOIN countries rc ON rc.id=wp.receiver_country_id
-  WHERE wp.war_id=?
-  ORDER BY wp.id DESC
- `).bind(N(id)).all()).results||[];
-
+ const rows=(await db.prepare(`SELECT wp.*,pc.name proposer_name,rc.name receiver_name FROM tw_war_peace wp LEFT JOIN countries pc ON pc.id=wp.proposer_country_id LEFT JOIN countries rc ON rc.id=wp.receiver_country_id WHERE wp.war_id=? ORDER BY wp.id DESC`).bind(N(id)).all()).results||[];
  return J({success:true,peace:rows});
 }
 
 async function PEACERESPONSE(e,id,pid){
- const p=await PLAYER(e);
+ const db=DB(e),p=await PLAYER(e);
  if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
-
- const w=await W(e.DB,id);
- if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- const b=await B(e);
-
- const peace=await e.DB.prepare(`
-  SELECT *
-  FROM tw_war_peace
-  WHERE id=? AND war_id=?
- `).bind(N(pid),N(id)).first();
-
- if(!peace)return J({success:false,error:"درخواست صلح پیدا نشد"},404);
-
- if(N(peace.receiver_country_id)!==N(p.country_id)){
-  return J({success:false,error:"این درخواست برای کشور شما نیست"},403);
- }
-
- const status=String(b.status||"REJECTED").toUpperCase();
-
- await e.DB.prepare(`
-  UPDATE tw_war_peace
-  SET status=?,responded_at=CURRENT_TIMESTAMP
-  WHERE id=?
- `).bind(status,N(pid)).run();
-
- if(status==="ACCEPTED"){
-  await e.DB.prepare(`
-   UPDATE tw_wars
-   SET status='ENDED',
-       end_reason='PEACE',
-       ended_at=CURRENT_TIMESTAMP,
-       updated_at=CURRENT_TIMESTAMP
-   WHERE id=?
-  `).bind(N(id)).run();
-
-  await EVENT(
-   e,
-   id,
-   "PEACE_ACCEPTED",
-   N(p.country_id),
-   N(peace.proposer_country_id),
-   {
-    peace_id:N(pid)
-   }
-  );
+ const x=await db.prepare(`SELECT * FROM tw_war_peace WHERE id=? AND war_id=?`).bind(N(pid),N(id)).first();
+ if(!x)return J({success:false,error:"درخواست صلح پیدا نشد"},404);
+ if(N(x.receiver_country_id)!==N(p.country_id))return J({success:false,error:"این درخواست برای کشور شما نیست"},403);
+ const b=await B(e),s=T(b.status||"REJECTED");
+ await db.prepare(`UPDATE tw_war_peace SET status=?,responded_at=CURRENT_TIMESTAMP WHERE id=?`).bind(s,N(pid)).run();
+ if(s==="ACCEPTED"){
+  await db.prepare(`UPDATE tw_wars SET status='ENDED',end_reason='PEACE',ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(N(id)).run();
+  await EVENT(e,id,"PEACE_ACCEPTED",p.country_id,x.proposer_country_id,{peace_id:N(pid)});
  }else{
-  await EVENT(
-   e,
-   id,
-   "PEACE_REJECTED",
-   N(p.country_id),
-   N(peace.proposer_country_id),
-   {
-    peace_id:N(pid)
-   }
-  );
+  await EVENT(e,id,"PEACE_REJECTED",p.country_id,x.proposer_country_id,{peace_id:N(pid)});
  }
-
- return J({
-  success:true,
-  status:status,
-  war_status:status==="ACCEPTED"?"ENDED":w.status
- });
+ return J({success:true,status:s});
 }
 
-async function LEAVE(e,id){
- const p=await PLAYER(e);
+async function SANCTION(e){
+ const db=DB(e),p=await PLAYER(e);
  if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ const b=await B(e),target=N(b.target_country_id),strength=Math.max(1,Math.min(5,N(b.strength)||1)),type=T(b.type||"ECONOMIC");
+ if(!target||target===N(p.country_id))return J({success:false,error:"کشور هدف نامعتبر است"},400);
+ const c=await db.prepare(`SELECT id FROM countries WHERE id=?`).bind(target).first();
+ if(!c)return J({success:false,error:"کشور هدف پیدا نشد"},404);
+ const cost=10000*strength,profit=Math.round(cost*.35),loss=Math.round(cost*.5),duration=Math.max(3600,N(b.duration)||86400),expires=new Date(NOW()+duration*1000).toISOString();
+ const w=await WALLET(db,p.id);
+ if(N(w.money)<cost)return J({success:false,error:"موجودی کافی نیست",required:cost},400);
+ await MONEY(db,p.id,cost);
+ const r=await db.prepare(`INSERT INTO tw_war_sanctions(war_id,issuer_country_id,target_country_id,type,strength,cost,attacker_profit,target_loss,duration,expires_at,status) VALUES(?,?,?,?,?,?,?,?,?,?, 'ACTIVE')`).bind(N(b.war_id)||null,N(p.country_id),target,type,strength,cost,profit,loss,duration,expires).run();
+ await CREDIT(db,p.id,profit);
+ await EVENT(e,N(b.war_id)||0,"SANCTION_STARTED",p.country_id,target,{type,strength,cost,profit,loss});
+ return J({success:true,sanction_id:N(r?.meta?.last_row_id),cost,profit,target_loss:loss,duration,expires_at:expires});
+}
 
- const w=await W(e.DB,id);
- if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- if(
-  N(p.country_id)!==N(w.attacker_country_id)&&
-  N(p.country_id)!==N(w.defender_country_id)
- ){
-  return J({success:false,error:"شما عضو این جنگ نیستید"},403);
- }
-
- await e.DB.prepare(`
-  DELETE FROM tw_war_commanders
-  WHERE war_id=? AND player_id=?
- `).bind(N(id),N(p.id)).run();
-
- await EVENT(
-  e,
-  id,
-  "COMMANDER_LEFT",
-  N(p.country_id),
-  null,
-  {
-   player_id:N(p.id)
-  }
- );
-
+async function UNSANCTION(e,id,sid){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ const s=await db.prepare(`SELECT * FROM tw_war_sanctions WHERE id=? AND (war_id=? OR war_id IS NULL)`).bind(N(sid),N(id)).first();
+ if(!s)return J({success:false,error:"تحریم پیدا نشد"},404);
+ if(N(s.issuer_country_id)!==N(p.country_id))return J({success:false,error:"شما صادرکننده این تحریم نیستید"},403);
+ await db.prepare(`UPDATE tw_war_sanctions SET status='LIFTED' WHERE id=?`).bind(N(sid)).run();
+ await EVENT(e,id,"SANCTION_LIFTED",p.country_id,s.target_country_id,{sanction_id:N(sid)});
  return J({success:true});
 }
 
-async function JOIN(e,id){
- const p=await PLAYER(e);
- if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
-
- const w=await W(e.DB,id);
- if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- if(
-  N(p.country_id)!==N(w.attacker_country_id)&&
-  N(p.country_id)!==N(w.defender_country_id)
- ){
-  return J({success:false,error:"کشور شما در این جنگ حضور ندارد"},403);
- }
-
- const exists=await e.DB.prepare(`
-  SELECT id
-  FROM tw_war_commanders
-  WHERE war_id=? AND player_id=?
- `).bind(N(id),N(p.id)).first();
-
- if(!exists){
-  await e.DB.prepare(`
-   INSERT INTO tw_war_commanders
-   (war_id,player_id,country_id,role,created_at)
-   VALUES(?,?,?,?,CURRENT_TIMESTAMP)
-  `).bind(
-   N(id),
-   N(p.id),
-   N(p.country_id),
-   "COMMANDER"
-  ).run();
- }
-
- return J({
-  success:true,
-  joined:true,
-  war_id:N(id)
- });
-}
-
-async function STATUS(e,id){
- const w=await W(e.DB,id);
- if(!w)return J({success:false,error:"جنگ پیدا نشد"},404);
-
- await RESOLVE_PENDING(e,id);
-
- const war=await W(e.DB,id);
-
- const regions=(await e.DB.prepare(`
-  SELECT rp.*,
-  r.name region_name,
-  r.code region_code
-  FROM tw_war_region_progress rp
-  LEFT JOIN tw_war_regions r ON r.id=rp.region_id
-  WHERE rp.war_id=?
-  ORDER BY rp.id ASC
- `).bind(N(id)).all()).results||[];
-
- const operations=(await e.DB.prepare(`
-  SELECT *
-  FROM tw_war_operations
-  WHERE war_id=?
-  ORDER BY id DESC
-  LIMIT 50
- `).bind(N(id)).all()).results||[];
-
- const scores=(await e.DB.prepare(`
-  SELECT *
-  FROM tw_war_scores
-  WHERE war_id=?
-  ORDER BY score DESC
- `).bind(N(id)).all()).results||[];
-
- return J({
-  success:true,
-  war:war,
-  regions:regions,
-  operations:operations,
-  scores:scores
- });
-}
-
 export async function war(request,env){
- const e={request,DB:env.DB,AUTH_KV:env.AUTH_KV};
-
+ const e={request,env,DB:env?.DB,AUTH_KV:env?.AUTH_KV};
+ try{await SCHEMA(e)}catch(err){console.log("WAR_SCHEMA_ERROR",err?.message||err)}
+ const u=new URL(request.url),p=u.pathname,m=request.method.toUpperCase();
  try{
-  await SCHEMA(e);
+  if(m==="GET"&&p==="/api/wars")return await LIST(e);
+  if(m==="GET"&&p==="/api/wars/targets")return await TARGETS(e);
+  if(m==="POST"&&p==="/api/wars/estimate")return await ESTIMATE(e);
+  if(m==="POST"&&p==="/api/wars/create")return await CREATE(e);
+  if(m==="GET"&&/^\/api\/wars\/\d+$/.test(p))return await VIEW(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/summary$/.test(p))return await SUMMARY(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/status$/.test(p))return await VIEW(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/operations$/.test(p))return await OPS(e,p.split("/")[3]);
+  if(m==="POST"&&/^\/api\/wars\/\d+\/operations$/.test(p))return await OP(e,p.split("/")[3]);
+  if(m==="POST"&&/^\/api\/wars\/\d+\/battle$/.test(p))return await OP(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/timeline$/.test(p))return await TIMELINE(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/news$/.test(p))return await NEWS(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/fronts$/.test(p))return await FRONT(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/objectives$/.test(p))return await OBJECTIVES(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/commanders$/.test(p))return await COMMANDERS(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/score$/.test(p))return await SCORE(e,p.split("/")[3]);
+  if(m==="POST"&&/^\/api\/wars\/\d+\/join$/.test(p))return await JOIN(e,p.split("/")[3]);
+  if(m==="POST"&&/^\/api\/wars\/\d+\/leave$/.test(p))return await LEAVE(e,p.split("/")[3]);
+  if(m==="POST"&&/^\/api\/wars\/\d+\/peace$/.test(p))return await PEACE(e,p.split("/")[3]);
+  if(m==="GET"&&/^\/api\/wars\/\d+\/peace$/.test(p))return await PEACELIST(e,p.split("/")[3]);
+  if(m==="POST"&&/^\/api\/wars\/\d+\/peace\/\d+\/respond$/.test(p)){
+   const a=p.split("/");
+   return await PEACERESPONSE(e,a[3],a[5]);
+  }
+  if(m==="POST"&&p==="/api/wars/sanctions")return await SANCTION(e);
+  if(m==="DELETE"&&/^\/api\/wars\/\d+\/sanctions\/\d+$/.test(p)){
+   const a=p.split("/");
+   return await UNSANCTION(e,a[3],a[5]);
+  }
+  return J({success:false,error:"WAR_ROUTE_NOT_FOUND",path:p},404);
  }catch(err){
-  console.log("WAR_SCHEMA_ERROR",err?.message||err);
+  console.log("WAR_ERROR",err?.stack||err?.message||String(err));
+  return J({success:false,error:"WAR_INTERNAL_ERROR",message:err?.message||String(err)},500);
  }
-
- const u=new URL(request.url);
- const path=u.pathname;
- const method=request.method.toUpperCase();
-
- try{
-
-  if(method==="GET"&&path==="/api/wars"){
-   return await LIST(e);
-  }
-
-  if(method==="GET"&&path==="/api/wars/targets"){
-   return await TARGETS(e);
-  }
-
-  if(method==="POST"&&path==="/api/wars/estimate"){
-   return await ESTIMATE(e);
-  }
-
-  if(method==="POST"&&path==="/api/wars/create"){
-   return await CREATE(e);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+$/.test(path)){
-   const id=path.split("/")[3];
-   return await VIEW(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/summary$/.test(path)){
-   const id=path.split("/")[3];
-   return await SUMMARY(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/status$/.test(path)){
-   const id=path.split("/")[3];
-   return await STATUS(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/operations$/.test(path)){
-   const id=path.split("/")[3];
-   return await OPS(e,id);
-  }
-
-  if(method==="POST"&&/^\/api\/wars\/\d+\/operations$/.test(path)){
-   const id=path.split("/")[3];
-   return await OP(e,id);
-  }
-
-  if(method==="POST"&&/^\/api\/wars\/\d+\/battle$/.test(path)){
-   const id=path.split("/")[3];
-   return await BATTLE(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/timeline$/.test(path)){
-   const id=path.split("/")[3];
-   return await TIMELINE(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/news$/.test(path)){
-   const id=path.split("/")[3];
-   return await NEWS(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/fronts$/.test(path)){
-   const id=path.split("/")[3];
-   return await FRONT(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/objectives$/.test(path)){
-   const id=path.split("/")[3];
-   return await OBJECTIVES(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/commanders$/.test(path)){
-   const id=path.split("/")[3];
-   return await COMMANDERS(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/score$/.test(path)){
-   const id=path.split("/")[3];
-   return await SCORE(e,id);
-  }
-
-  if(method==="POST"&&/^\/api\/wars\/\d+\/join$/.test(path)){
-   const id=path.split("/")[3];
-   return await JOIN(e,id);
-  }
-
-  if(method==="POST"&&/^\/api\/wars\/\d+\/leave$/.test(path)){
-   const id=path.split("/")[3];
-   return await LEAVE(e,id);
-  }
-
-  if(method==="POST"&&/^\/api\/wars\/\d+\/peace$/.test(path)){
-   const id=path.split("/")[3];
-   return await PEACE(e,id);
-  }
-
-  if(method==="GET"&&/^\/api\/wars\/\d+\/peace$/.test(path)){
-   const id=path.split("/")[3];
-   return await PEACELIST(e,id);
-  }
-
-  if(method==="POST"&&/^\/api\/wars\/\d+\/peace\/\d+\/respond$/.test(path)){
-   const parts=path.split("/");
-   const id=parts[3];
-   const pid=parts[5];
-   return await PEACERESPONSE(e,id,pid);
-  }
-
-  if(method==="POST"&&path==="/api/wars/sanctions"){
-   return await SANCTION(e);
-  }
-
-  if(method==="DELETE"&&/^\/api\/wars\/\d+\/sanctions\/\d+$/.test(path)){
-   const parts=path.split("/");
-   const id=parts[3];
-   const sid=parts[5];
-   return await UNSANCTION(e,id,sid);
-  }
-
-  return J({
-   success:false,
-   error:"WAR_ROUTE_NOT_FOUND",
-   path:path
-  },404);
-
- }catch(err){
-  console.log(
-   "WAR_ERROR",
-   err?.stack||err?.message||String(err)
-  );
-
-  return J({
-   success:false,
-   error:"WAR_INTERNAL_ERROR",
-   message:err?.message||String(err)
-  },500);
- }
-   }
+}

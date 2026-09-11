@@ -5,6 +5,7 @@ import { alliance } from "./alliance.js";
 import { war } from "./war.js";
 import { diplomacy } from "./diplomacy.js";
 import {equipment} from "./equipment.js";
+import {news,newsFromEvent} from "./news.js";
 
 const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store"}});
 const C=(r)=>r.headers.get("content-type")?.includes("application/json");
@@ -230,6 +231,7 @@ async function TELEGRAM_WEBHOOK(request,env){
    await TG(env,"sendMessage",{chat_id:chatId,text:p?`🎮 وضعیت بازی\n\nPlayer ID: ${p.id}\nCountry ID: ${p.country_id||"انتخاب نشده"}`:"❌ حساب بازی پیدا نشد."});
    return J({success:true});
   }
+  
   if(text==="/referral"){
    const p=await env.DB.prepare("SELECT id FROM players WHERE telegram_id=? LIMIT 1").bind(String(telegramId)).first();
    if(!p){
@@ -242,6 +244,11 @@ async function TELEGRAM_WEBHOOK(request,env){
    }
    return J({success:true});
   }
+
+  if(url.pathname==="/api/news"||url.pathname.startsWith("/api/news/")){
+  return news(request,env);
+  }
+  
   if(text==="/news"){
    const r=await env.DB.prepare("SELECT id,title,content FROM tw_news WHERE active=1 ORDER BY id DESC LIMIT 5").all();
    const rows=r.results||[];

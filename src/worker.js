@@ -413,7 +413,7 @@ return J({success:false,error:String(e)},500);
    if(p==="/api/player/me"&&method==="GET")return PLAYER_ME(request,env);
    if(p==="/api/player/select-country"&&method==="POST")return SELECT_COUNTRY(request,env);
    if(p==="/api/game/state"&&method==="GET")return GAME_STATE(request,env);
-  if(p==="/api/news/test-ai"&&method==="POST"){
+  if(p==="/api/news/test-ai"&&(method==="GET"||method==="POST")){
   try{
     const result=await newsFromEvent(env,{
       event_type:"WAR_STARTED",

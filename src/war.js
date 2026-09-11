@@ -88,17 +88,6 @@ async function NW(e,title,msg,type="war",countryId=null){
   }
  }catch(err){console.log("WAR_NEWS",String(err?.message||err))}
 }
-await newsFromEvent(e,{
-    war_id:warId,
-    front_id:frontId||null,
-    player_id:playerId||null,
-    country_id:countryId||null,
-    event_type:eventType,
-    title:title,
-    message:message||"",
-    importance:importance||1,
-    data:data||{}
-});
 
 function PAIR(a,b){return N(a)<N(b)?[N(a),N(b)]:[N(b),N(a)]}
 

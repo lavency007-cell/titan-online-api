@@ -413,6 +413,28 @@ return J({success:false,error:String(e)},500);
    if(p==="/api/player/me"&&method==="GET")return PLAYER_ME(request,env);
    if(p==="/api/player/select-country"&&method==="POST")return SELECT_COUNTRY(request,env);
    if(p==="/api/game/state"&&method==="GET")return GAME_STATE(request,env);
+  if(p==="/api/news/test-ai"&&method==="POST"){
+  try{
+    const result=await newsFromEvent(env,{
+      event_type:"WAR_STARTED",
+      country_id:1,
+      player_id:1,
+      importance:5,
+      message:"یک درگیری جدید در جهان DELTA WORLD WAR آغاز شده است."
+    });
+
+    return J({
+      success:true,
+      test:true,
+      result
+    });
+  }catch(e){
+    return J({
+      success:false,
+      error:String(e?.message||e)
+    },500);
+  }
+  }
    if(p==="/api/news"&&method==="GET")return NEWS(request,env);
    if(p==="/api/missions"&&method==="GET")return MISSIONS(request,env);
    /*

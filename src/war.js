@@ -67,9 +67,54 @@ function HC(c,x){return c.includes(x)}
 
 async function EV(e,w,o={}){
  try{
-  await e.DB.prepare("INSERT INTO tw_war_events(war_id,front_id,player_id,country_id,event_type,title,message,importance,data) VALUES(?,?,?,?,?,?,?,?,?)")
-  .bind(N(w),o.front_id??null,o.player_id??null,o.country_id??null,o.event_type||"WAR_EVENT",o.title||"رویداد جنگی",o.message||"",N(o.importance,1),JSON.stringify(o.data||{})).run()
- }catch(err){console.log("WAR_EVENT",String(err?.message||err))}
+
+  await e.DB.prepare(
+   "INSERT INTO tw_war_events(war_id,front_id,player_id,country_id,event_type,title,message,importance,data) VALUES(?,?,?,?,?,?,?,?,?)"
+  )
+  .bind(
+   N(w),
+   o.front_id??null,
+   o.player_id??null,
+   o.country_id??null,
+   o.event_type||"WAR_EVENT",
+   o.title||"رویداد جنگی",
+   o.message||"",
+   N(o.importance,1),
+   JSON.stringify(o.data||{})
+  )
+  .run();
+
+  try{
+
+   await newsFromEvent(e,{
+    war_id:N(w),
+    front_id:o.front_id??null,
+    player_id:o.player_id??null,
+    country_id:o.country_id??null,
+    event_type:o.event_type||"WAR_EVENT",
+    title:o.title||"رویداد جنگی",
+    message:o.message||"",
+    importance:N(o.importance,1),
+    data:o.data||{}
+   });
+
+  }catch(newsError){
+
+   console.log(
+    "WAR_NEWS",
+    String(newsError?.message||newsError)
+   );
+
+  }
+
+ }catch(err){
+
+  console.log(
+   "WAR_EVENT",
+   String(err?.message||err)
+  );
+
+ }
 }
 
 async function NW(e,title,msg,type="war",countryId=null){

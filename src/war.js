@@ -604,14 +604,6 @@ async function OP(r,e,id){
    }
  });
 
- await NW(
-   e,
-   "رویداد جنگی جدید",
-   `یک عملیات ${type} در جنگ شماره ${id} انجام شد`,
-   "war",
-   p.country_id
- );
-
  return J({
    success:true,
    operation_id:x.meta?.last_row_id,

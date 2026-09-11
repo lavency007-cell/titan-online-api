@@ -1,3 +1,5 @@
+import {newsFromEvent} from "./news.js";
+
 function J(d,s=200){return new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store","access-control-allow-origin":"*","access-control-allow-methods":"GET,POST,OPTIONS","access-control-allow-headers":"Content-Type,Authorization,X-Auth-Token,X-Token,X-Player-ID"}})}
 async function B(r){try{return await r.json()}catch{return{}}}
 function T(r){const a=r.headers.get("Authorization")||r.headers.get("X-Auth-Token")||r.headers.get("X-Token")||r.headers.get("X-Player-ID")||"";return a.replace(/^Bearer\s+/i,"").trim()||null}
@@ -86,6 +88,17 @@ async function NW(e,title,msg,type="war",countryId=null){
   }
  }catch(err){console.log("WAR_NEWS",String(err?.message||err))}
 }
+await newsFromEvent(e,{
+    war_id:warId,
+    front_id:frontId||null,
+    player_id:playerId||null,
+    country_id:countryId||null,
+    event_type:eventType,
+    title:title,
+    message:message||"",
+    importance:importance||1,
+    data:data||{}
+});
 
 function PAIR(a,b){return N(a)<N(b)?[N(a),N(b)]:[N(b),N(a)]}
 

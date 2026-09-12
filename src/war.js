@@ -127,123 +127,349 @@ async function ESTIMATE(e){
  return J({success:true,target_country:c,regions:rs,target_region_id:rid,intensity:i,cost:{start:WCOST(i),maintenance:MAINT(i),total:WCOST(i)+MAINT(i)},predicted:{pressure:Math.round(10*MULTI(i)),duration_seconds:90+Math.round(30*MULTI(i))}});
 }
 
+
 async function CREATE(e){
  const db=DB(e),p=await PLAYER(e);
  if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
  if(!p.country_id)return J({success:false,error:"ابتدا کشور خود را انتخاب کنید"},400);
- const b=await B(e),dc=N(b.target_country_id||b.country_id),i=Math.max(1,Math.min(5,N(b.intensity)||1));
+
+ const b=await B(e);
+ const dc=N(b.target_country_id||b.country_id);
+ const i=Math.max(1,Math.min(5,N(b.intensity)||1));
+
  if(!dc||dc===N(p.country_id))return J({success:false,error:"کشور هدف نامعتبر است"},400);
+
  const target=await db.prepare(`SELECT * FROM countries WHERE id=?`).bind(dc).first();
  if(!target)return J({success:false,error:"کشور هدف پیدا نشد"},404);
- const regs=await SEEDREGIONS(db,target),rid=N(b.region_id||b.target_region_id)||N(regs[0]?.id);
+
+ const regs=await SEEDREGIONS(db,target);
+ const rid=N(b.region_id||b.target_region_id)||N(regs[0]?.id);
  const reg=await REGION(db,rid);
+
  if(!reg||N(reg.country_id)!==dc)return J({success:false,error:"منطقه هدف نامعتبر است"},400);
+
  const requestedEquipment=Array.isArray(b.equipment)?b.equipment:[];
+ const validatedEquipment=[];
 
-const validatedEquipment=[];
+ for(const x of requestedEquipment){
+  const itemId=N(x.item_id||x.id);
+  const quantity=Math.max(0,Math.floor(N(x.quantity)||0));
 
-for(const x of requestedEquipment){
+  if(!itemId||quantity<=0)continue;
 
- const itemId=N(x.item_id||x.id);
- const quantity=Math.max(0,Math.floor(N(x.quantity)||0));
+  const item=await db.prepare(
+   `SELECT id,name,active FROM tw_store_items WHERE id=? AND active=1`
+  ).bind(itemId).first();
 
- if(!itemId||quantity<=0)continue;
+  if(!item){
+   return J({
+    success:false,
+    error:"تجهیزات انتخاب‌شده نامعتبر است",
+    item_id:itemId
+   },400);
+  }
 
- const item=await db.prepare(
-  `SELECT id,name,active FROM tw_store_items WHERE id=? AND active=1`
- ).bind(itemId).first();
+  const inv=await db.prepare(
+   `SELECT amount FROM tw_inventory WHERE player_id=? AND item_id=?`
+  ).bind(N(p.id),itemId).first();
 
- if(!item){
-  return J({
-   success:false,
-   error:"تجهیزات انتخاب‌شده نامعتبر است",
-   item_id:itemId
-  },400);
- }
+  const available=N(inv?.amount);
 
- const inv=await db.prepare(
-  `SELECT amount FROM tw_inventory WHERE player_id=? AND item_id=?`
- ).bind(N(p.id),itemId).first();
+  if(available<quantity){
+   return J({
+    success:false,
+    error:`تعداد کافی از ${item.name} موجود نیست`,
+    item_id:itemId,
+    requested:quantity,
+    available
+   },400);
+  }
 
- const available=N(inv?.amount);
-
- if(available<quantity){
-  return J({
-   success:false,
-   error:`تعداد کافی از ${item.name} موجود نیست`,
+  validatedEquipment.push({
    item_id:itemId,
-   requested:quantity,
-   available
+   quantity,
+   available,
+   name:item.name
+  });
+ }
+
+ const active=await db.prepare(
+  `SELECT id FROM tw_wars
+   WHERE status IN ('ACTIVE','PENDING')
+   AND (
+    (attacker_country_id=? AND defender_country_id=?)
+    OR
+    (attacker_country_id=? AND defender_country_id=?)
+   )
+   LIMIT 1`
+ ).bind(
+  N(p.country_id),
+  dc,
+  dc,
+  N(p.country_id)
+ ).first();
+
+ if(active){
+  return J({
+   success:false,
+   error:"این دو کشور در حال حاضر درگیر جنگ هستند",
+   war_id:N(active.id)
+  },409);
+ }
+
+ const start=WCOST(i);
+ const maint=MAINT(i);
+ const total=start+maint;
+
+ const wlt=await WALLET(db,p.id);
+
+ if(N(wlt.money)<total){
+  return J({
+   success:false,
+   error:"موجودی کافی نیست",
+   required:total,
+   balance:N(wlt.money)
   },400);
  }
 
- validatedEquipment.push({
-  item_id:itemId,
-  quantity,
-  available,
-  name:item.name
- });
-}
- const active=await db.prepare(`SELECT id FROM tw_wars WHERE status IN ('ACTIVE','PENDING') AND ((attacker_country_id=? AND defender_country_id=?) OR (attacker_country_id=? AND defender_country_id=?)) LIMIT 1`).bind(N(p.country_id),dc,dc,N(p.country_id)).first();
- if(active)return J({success:false,error:"این دو کشور در حال حاضر درگیر جنگ هستند",war_id:N(active.id)},409);
- const start=WCOST(i),maint=MAINT(i),total=start+maint;
- const wlt=await WALLET(db,p.id);
- if(N(wlt.money)<total)return J({success:false,error:"موجودی کافی نیست",required:total,balance:N(wlt.money)},400);
  await MONEY(db,p.id,total);
+
  let r;
+
  try{
-  r=await db.prepare(`INSERT INTO tw_wars(attacker_country_id,defender_country_id,status,intensity,base_cost,intensity_cost,maintenance_cost,total_start_cost,operation_budget,target_region_id,war_type,started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(p.country_id),dc,"ACTIVE",i,25000,start,maint,total,Math.round(start*2),rid,String(b.war_type||"STANDARD"),new Date().toISOString()).run();
+  r=await db.prepare(
+   `INSERT INTO tw_wars(
+    attacker_country_id,
+    defender_country_id,
+    status,
+    intensity,
+    base_cost,
+    intensity_cost,
+    maintenance_cost,
+    total_start_cost,
+    operation_budget,
+    target_region_id,
+    war_type,
+    started_at,
+    updated_at
+   )
+   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`
+  ).bind(
+   N(p.country_id),
+   dc,
+   "ACTIVE",
+   i,
+   25000,
+   start,
+   maint,
+   total,
+   Math.round(start*2),
+   rid,
+   String(b.war_type||"STANDARD"),
+   new Date().toISOString()
+  ).run();
  }catch(err){
   await CREDIT(db,p.id,total);
-  return J({success:false,error:"WAR_CREATE_FAILED",message:err?.message||String(err)},500);
- }
- const id=N(r?.meta?.last_row_id);
- try{await db.prepare(`INSERT OR IGNORE INTO tw_war_region_progress(war_id,region_id,pressure,advance,conflict,occupation,stability,attacker_control,defender_control,status) VALUES(?,?,0,0,0,0,0,0,100,'CONTROLLED')`).bind(id,rid).run()}catch{}
- try{await db.prepare(`INSERT OR IGNORE INTO tw_war_scores(war_id,country_id,score,momentum,supply,stability) VALUES(?,?,0,0,100,100),(?,?,0,0,100,100)`).bind(id,N(p.country_id),id,dc).run()}catch{}
- try{await db.prepare(`INSERT OR IGNORE INTO tw_war_commanders(war_id,player_id,country_id,role,created_at) VALUES(?,?,?,'COMMANDER',CURRENT_TIMESTAMP)`).bind(id,N(p.id),N(p.country_id)).run()}catch{}
- try{await db.prepare(`INSERT INTO player_wallets(player_id,money) VALUES(?,?) ON CONFLICT(player_id) DO UPDATE SET money=money`).bind(N(p.id),N(wlt.money)-total).run()}catch{}
- try{await db.prepare(`INSERT INTO tw_economy_transactions(player_id,type,amount,balance_after,description,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(p.id),"WAR_START",-total,N(wlt.money)-total,`هزینه آغاز جنگ ${id}`).run()}catch{}
- await EVENT(e,id,"WAR_DECLARED",p.country_id,dc,{intensity:i,region_id:rid,cost:total});
- return J({success:true,war_id:id,intensity:i,target_region:reg,cost:{start,maintenance,total}});
-}
-for(const x of validatedEquipment){
 
- const result=await db.prepare(
-  `UPDATE tw_inventory
-   SET amount=amount-?,updated_at=CURRENT_TIMESTAMP
-   WHERE player_id=? AND item_id=? AND amount>=?`
- ).bind(
-  x.quantity,
-  N(p.id),
-  x.item_id,
-  x.quantity
- ).run();
-
- if(!result?.success){
   return J({
    success:false,
-   error:"کسر تجهیزات از موجودی انجام نشد",
-   war_id:id
+   error:"WAR_CREATE_FAILED",
+   message:err?.message||String(err)
   },500);
  }
 
- await db.prepare(
-  `INSERT INTO tw_war_equipment(
-   war_id,
-   player_id,
-   item_id,
-   quantity,
-   created_at
-  ) VALUES(?,?,?,?,?)`
- ).bind(
-  id,
-  N(p.id),
-  x.item_id,
-  x.quantity,
-  NOW()
- ).run();
-}
+ const id=N(r?.meta?.last_row_id);
 
+ if(!id){
+  await CREDIT(db,p.id,total);
+
+  return J({
+   success:false,
+   error:"WAR_ID_NOT_CREATED"
+  },500);
+ }
+
+ try{
+  await db.prepare(
+   `INSERT OR IGNORE INTO tw_war_region_progress(
+    war_id,
+    region_id,
+    pressure,
+    advance,
+    conflict,
+    occupation,
+    stability,
+    attacker_control,
+    defender_control,
+    status
+   )
+   VALUES(?,?,0,0,0,0,0,0,0,100,'CONTROLLED')`
+  ).bind(id,rid).run();
+ }catch(err){
+  console.log("WAR_REGION_PROGRESS",err?.message||err);
+ }
+
+ try{
+  await db.prepare(
+   `INSERT OR IGNORE INTO tw_war_scores(
+    war_id,
+    country_id,
+    score,
+    momentum,
+    supply,
+    stability
+   )
+   VALUES(?,?,0,0,100,100),(?,?,0,0,100,100)`
+  ).bind(
+   id,
+   N(p.country_id),
+   id,
+   dc
+  ).run();
+ }catch(err){
+  console.log("WAR_SCORE",err?.message||err);
+ }
+
+ try{
+  await db.prepare(
+   `INSERT OR IGNORE INTO tw_war_commanders(
+    war_id,
+    player_id,
+    country_id,
+    role,
+    created_at
+   )
+   VALUES(?,?,?,'COMMANDER',CURRENT_TIMESTAMP)`
+  ).bind(
+   id,
+   N(p.id),
+   N(p.country_id)
+  ).run();
+ }catch(err){
+  console.log("WAR_COMMANDER",err?.message||err);
+ }
+
+ try{
+  await db.prepare(
+   `INSERT INTO player_wallets(player_id,money)
+    VALUES(?,?)
+    ON CONFLICT(player_id)
+    DO UPDATE SET money=money`
+  ).bind(
+   N(p.id),
+   N(wlt.money)-total
+  ).run();
+ }catch(err){
+  console.log("WAR_WALLET_SYNC",err?.message||err);
+ }
+
+ try{
+  await db.prepare(
+   `INSERT INTO tw_economy_transactions(
+    player_id,
+    type,
+    amount,
+    balance_after,
+    description,
+    created_at
+   )
+   VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`
+  ).bind(
+   N(p.id),
+   "WAR_START",
+   -total,
+   N(wlt.money)-total,
+   `هزینه آغاز جنگ ${id}`
+  ).run();
+ }catch(err){
+  console.log("WAR_TRANSACTION",err?.message||err);
+ }
+
+ const savedEquipment=[];
+
+ for(const x of validatedEquipment){
+  const result=await db.prepare(
+   `UPDATE tw_inventory
+    SET amount=amount-?,
+        updated_at=CURRENT_TIMESTAMP
+    WHERE player_id=?
+    AND item_id=?
+    AND amount>=?`
+  ).bind(
+   x.quantity,
+   N(p.id),
+   x.item_id,
+   x.quantity
+  ).run();
+
+  if(!result?.success){
+   console.log(
+    "WAR_EQUIPMENT_DEDUCT_FAILED",
+    x.item_id,
+    x.quantity
+   );
+   continue;
+  }
+
+  try{
+   await db.prepare(
+    `INSERT INTO tw_war_equipment(
+     war_id,
+     player_id,
+     item_id,
+     quantity,
+     created_at
+    )
+    VALUES(?,?,?,?,?)`
+   ).bind(
+    id,
+    N(p.id),
+    x.item_id,
+    x.quantity,
+    NOW()
+   ).run();
+
+   savedEquipment.push({
+    item_id:x.item_id,
+    name:x.name,
+    quantity:x.quantity
+   });
+  }catch(err){
+   console.log(
+    "WAR_EQUIPMENT_SAVE",
+    err?.message||err
+   );
+  }
+ }
+
+ await EVENT(
+  e,
+  id,
+  "WAR_DECLARED",
+  p.country_id,
+  dc,
+  {
+   intensity:i,
+   region_id:rid,
+   cost:total,
+   equipment:savedEquipment
+  }
+ );
+
+ return J({
+  success:true,
+  war_id:id,
+  intensity:i,
+  target_region:reg,
+  cost:{
+   start,
+   maintenance:maint,
+   total
+  },
+  equipment:savedEquipment
+ });
+}
+  
 async function LOADOUT(e,pid,loadout){
  const db=DB(e),arr=Array.isArray(loadout)?loadout:[];
  if(!arr.length)return{power:0,units:[]};

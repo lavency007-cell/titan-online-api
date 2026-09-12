@@ -1,496 +1,1108 @@
-const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"Content-Type":"application/json; charset=UTF-8","Cache-Control":"no-store","Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"Content-Type, Authorization, X-Telegram-Id","Access-Control-Allow-Methods":"GET, POST, OPTIONS"}});
+import {newsFromEvent} from "./news.js";
+
+const J=(data,status=200)=>new Response(JSON.stringify(data),{
+    status,
+    headers:{
+        "Content-Type":"application/json;charset=UTF-8",
+        "Cache-Control":"no-store"
+    }
+});
 
 const NOW=()=>Date.now();
 const N=x=>Number(x||0);
+const S=x=>String(x??"");
+const U=x=>S(x).toUpperCase();
 
-function body(r){
-    return r.json().catch(()=>({}));
+async function BODY(request){
+    const type=request.headers.get("content-type")||"";
+    if(!type.includes("json"))return {};
+    return await request.json().catch(()=>({}));
 }
 
-async function player(e,r){
-    const h=r.headers.get("X-Telegram-Id");
-    const a=r.headers.get("Authorization");
-    let tid=h||null;
-    if(!tid&&a&&a.startsWith("Bearer "))tid=a.substring(7).trim();
-    if(!tid)return null;
-    const q=await e.DB.prepare(
-        "SELECT * FROM players WHERE telegram_id=? LIMIT 1"
-    ).bind(tid).first();
-    return q||null;
+function TOKEN(request){
+    const h=request.headers.get("Authorization")||"";
+    return h.startsWith("Bearer ")?h.substring(7).trim():null;
 }
 
-async function ensureCountry(e,countryId){
-    const t=NOW();
-    await e.DB.prepare(
-        `INSERT OR IGNORE INTO tw_nexus_economy_state
-        (country_id,treasury,income_per_hour,expense_per_hour,production_value,trade_value,tax_value,economic_health,last_update)
-        VALUES(?,?,?,?,?,?,?,?,?)`
-    ).bind(countryId,1000000,0,0,0,0,0,80,t).run();
+async function PLAYER(env,request){
+    const db=env.DB;
+    const telegram=
+        request.headers.get("X-Telegram-Id")||
+        request.headers.get("x-telegram-id");
 
-    await e.DB.prepare(
-        `INSERT OR IGNORE INTO tw_nexus_energy_state
-        (country_id,generation,consumption,reserve,stability,efficiency,grid_health,last_update)
-        VALUES(?,?,?,?,?,?,?,?)`
-    ).bind(countryId,0,0,0,100,100,100,t).run();
+    if(telegram){
+        return await db.prepare(
+            "SELECT * FROM players WHERE telegram_id=? LIMIT 1"
+        ).bind(String(telegram)).first();
+    }
+
+    const token=TOKEN(request);
+    if(!token)return null;
+
+    const session=await db.prepare(
+        "SELECT * FROM player_sessions WHERE token=? OR access_token=? LIMIT 1"
+    ).bind(token,token).first().catch(()=>null);
+
+    if(!session)return null;
+
+    const playerId=
+        session.player_id||
+        session.user_id||
+        session.id;
+
+    if(!playerId)return null;
+
+    return await db.prepare(
+        "SELECT * FROM players WHERE id=? LIMIT 1"
+    ).bind(playerId).first();
 }
 
-async function ensureCities(e,countryId){
-    const q=await e.DB.prepare(
-        "SELECT COUNT(*) AS c FROM tw_nexus_cities WHERE country_id=?"
-    ).bind(countryId).first();
+function AUTH(player){
+    if(!player)return J({
+        success:false,
+        error:"AUTH_REQUIRED",
+        message:"ورود به حساب الزامی است"
+    },401);
 
-    if(N(q?.c)>0)return;
+    return null;
+}
 
-    const t=NOW();
+async function ENSURETABLES(db){
+    await db.batch([
+        db.prepare(`
+            CREATE TABLE IF NOT EXISTS tw_real_countries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                country_id INTEGER NOT NULL UNIQUE,
+                iso2 TEXT NOT NULL,
+                iso3 TEXT NOT NULL,
+                name_fa TEXT NOT NULL,
+                name_en TEXT NOT NULL,
+                capital_name_fa TEXT,
+                capital_name_en TEXT,
+                population INTEGER DEFAULT 0,
+                population_year INTEGER DEFAULT 0,
+                area_km2 REAL DEFAULT 0,
+                gdp_usd REAL DEFAULT 0,
+                gdp_year INTEGER DEFAULT 0,
+                electricity_consumption_gwh REAL DEFAULT 0,
+                electricity_consumption_year INTEGER DEFAULT 0,
+                electricity_generation_gwh REAL DEFAULT 0,
+                electricity_generation_year INTEGER DEFAULT 0,
+                electricity_access_percent REAL DEFAULT 0,
+                data_source TEXT,
+                updated_at INTEGER NOT NULL
+            )
+        `),
+        db.prepare(`
+            CREATE TABLE IF NOT EXISTS tw_real_cities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                country_id INTEGER NOT NULL,
+                name_fa TEXT NOT NULL,
+                name_en TEXT NOT NULL,
+                code TEXT,
+                is_capital INTEGER NOT NULL DEFAULT 0,
+                population INTEGER DEFAULT 0,
+                population_year INTEGER DEFAULT 0,
+                area_km2 REAL DEFAULT 0,
+                electricity_consumption_gwh REAL DEFAULT 0,
+                electricity_consumption_year INTEGER DEFAULT 0,
+                electricity_generation_gwh REAL DEFAULT 0,
+                electricity_generation_year INTEGER DEFAULT 0,
+                data_source TEXT,
+                updated_at INTEGER NOT NULL
+            )
+        `),
+        db.prepare(`
+            CREATE TABLE IF NOT EXISTS tw_city_game_state (
+                city_id INTEGER PRIMARY KEY,
+                level INTEGER NOT NULL DEFAULT 1,
+                infrastructure_level INTEGER NOT NULL DEFAULT 1,
+                industry_level INTEGER NOT NULL DEFAULT 1,
+                energy_level INTEGER NOT NULL DEFAULT 1,
+                research_level INTEGER NOT NULL DEFAULT 1,
+                stability INTEGER NOT NULL DEFAULT 80,
+                updated_at INTEGER NOT NULL
+            )
+        `),
+        db.prepare(`
+            CREATE TABLE IF NOT EXISTS tw_city_buildings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                city_id INTEGER NOT NULL,
+                building_type TEXT NOT NULL,
+                level INTEGER NOT NULL DEFAULT 1,
+                active INTEGER NOT NULL DEFAULT 1,
+                construction_until INTEGER DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+        `),
+        db.prepare(`
+            CREATE TABLE IF NOT EXISTS tw_city_construction_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                city_id INTEGER NOT NULL,
+                action_type TEXT NOT NULL,
+                target_type TEXT NOT NULL,
+                target_level INTEGER NOT NULL,
+                cost INTEGER NOT NULL DEFAULT 0,
+                finish_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                created_at INTEGER NOT NULL
+            )
+        `),
+        db.prepare(`
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_real_country_country
+            ON tw_real_countries(country_id)
+        `),
+        db.prepare(`
+            CREATE INDEX IF NOT EXISTS idx_real_city_country
+            ON tw_real_cities(country_id)
+        `),
+        db.prepare(`
+            CREATE INDEX IF NOT EXISTS idx_real_city_capital
+            ON tw_real_cities(country_id,is_capital)
+        `),
+        db.prepare(`
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_city_building_unique
+            ON tw_city_buildings(city_id,building_type)
+        `),
+        db.prepare(`
+            CREATE INDEX IF NOT EXISTS idx_city_queue_city
+            ON tw_city_construction_queue(city_id)
+        `),
+        db.prepare(`
+            CREATE INDEX IF NOT EXISTS idx_city_queue_active
+            ON tw_city_construction_queue(status,finish_at)
+        `)
+    ]);
+}
 
-    const cities=[
-        ["CAPITAL","پایتخت",5000000,90,75,80,300,220,5000,50],
-        ["INDUSTRIAL","مرکز صنعتی",3000000,82,95,70,250,240,7500,35],
-        ["COASTAL","شهر ساحلی",2200000,85,65,72,220,170,4200,30]
+async function COUNTRY(db,player){
+    if(!player?.country_id)return null;
+
+    return await db.prepare(`
+        SELECT
+            c.*,
+            rc.id AS real_id,
+            rc.iso2,
+            rc.iso3,
+            rc.name_fa AS real_name_fa,
+            rc.name_en AS real_name_en,
+            rc.capital_name_fa,
+            rc.capital_name_en,
+            rc.population AS real_population,
+            rc.population_year,
+            rc.area_km2,
+            rc.gdp_usd,
+            rc.gdp_year,
+            rc.electricity_consumption_gwh,
+            rc.electricity_consumption_year,
+            rc.electricity_generation_gwh,
+            rc.electricity_generation_year,
+            rc.electricity_access_percent,
+            rc.data_source
+        FROM countries c
+        LEFT JOIN tw_real_countries rc
+            ON rc.country_id=c.id
+        WHERE c.id=?
+        LIMIT 1
+    `).bind(player.country_id).first();
+}
+
+async function CITY(db,player,cityId){
+    const countryId=N(player.country_id);
+
+    return await db.prepare(`
+        SELECT
+            rc.*,
+            c.name AS country_name,
+            c.code AS country_code,
+            c.flag AS country_flag,
+            gs.level,
+            gs.infrastructure_level,
+            gs.industry_level,
+            gs.energy_level,
+            gs.research_level,
+            gs.stability
+        FROM tw_real_cities rc
+        JOIN countries c
+            ON c.id=rc.country_id
+        LEFT JOIN tw_city_game_state gs
+            ON gs.city_id=rc.id
+        WHERE rc.id=?
+          AND rc.country_id=?
+        LIMIT 1
+    `).bind(cityId,countryId).first();
+}
+
+async function INITCITY(db,cityId){
+    const now=NOW();
+
+    await db.prepare(`
+        INSERT OR IGNORE INTO tw_city_game_state
+        (city_id,level,infrastructure_level,industry_level,energy_level,research_level,stability,updated_at)
+        VALUES(?,1,1,1,1,1,80,?)
+    `).bind(cityId,now).run();
+
+    const buildings=[
+        "INFRASTRUCTURE",
+        "INDUSTRY",
+        "POWER",
+        "RESEARCH",
+        "COMMERCE",
+        "RESIDENTIAL"
     ];
 
-    for(const c of cities){
-        const x=await e.DB.prepare(
-            `INSERT INTO tw_nexus_cities
-            (country_id,name,code,population,stability,production,infrastructure,
-            energy_capacity,energy_consumption,economy_output,research_output,level,created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`
-        ).bind(
-            countryId,
-            c[1],
-            c[0],
-            c[2],
-            c[3],
-            c[4],
-            c[5],
-            c[6],
-            c[7],
-            c[8],
-            c[9],
-            1,
-            t
-        ).run();
+    for(const type of buildings){
+        await db.prepare(`
+            INSERT OR IGNORE INTO tw_city_buildings
+            (city_id,building_type,level,active,construction_until,updated_at)
+            VALUES(?,?,1,1,0,?)
+        `).bind(cityId,type,now).run();
+    }
+}
 
-        const cityId=x.meta?.last_row_id;
-        if(!cityId)continue;
+async function COMPLETEQUEUE(db,cityId){
+    const now=NOW();
 
-        const buildings=[
-            ["INDUSTRY",1],
-            ["INFRASTRUCTURE",1],
-            ["ENERGY",1],
-            ["RESEARCH",1]
-        ];
+    const rows=await db.prepare(`
+        SELECT *
+        FROM tw_city_construction_queue
+        WHERE city_id=?
+          AND status='ACTIVE'
+          AND finish_at<=?
+        ORDER BY id ASC
+    `).bind(cityId,now).all();
 
-        for(const b of buildings){
-            await e.DB.prepare(
-                `INSERT INTO tw_nexus_city_buildings
-                (city_id,building_type,level,active,created_at,updated_at)
-                VALUES(?,?,?,?,?,?)`
-            ).bind(cityId,b[0],b[1],1,t,t).run();
+    if(!rows.results?.length)return;
+
+    for(const q of rows.results){
+        const target=U(q.target_type);
+
+        if(q.action_type==="BUILDING"){
+            await db.prepare(`
+                UPDATE tw_city_buildings
+                SET level=?,
+                    construction_until=0,
+                    updated_at=?
+                WHERE city_id=?
+                  AND building_type=?
+            `).bind(q.target_level,now,cityId,target).run();
         }
+
+        if(q.action_type==="CITY"){
+            await db.prepare(`
+                UPDATE tw_city_game_state
+                SET level=?,
+                    updated_at=?
+                WHERE city_id=?
+            `).bind(q.target_level,now,cityId);
+        }
+
+        await db.prepare(`
+            UPDATE tw_city_construction_queue
+            SET status='COMPLETED'
+            WHERE id=?
+        `).bind(q.id).run();
     }
 }
 
-async function cities(e,p){
-    await ensureCities(e,p.country_id);
+function BUILDINGINFO(type){
+    const t=U(type);
 
-    const r=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_cities
-         WHERE country_id=?
-         ORDER BY level DESC,population DESC,id ASC`
-    ).bind(p.country_id).all();
-
-    return r.results||[];
-}
-
-async function city(e,p,id){
-    const c=await e.DB.prepare(
-        "SELECT * FROM tw_nexus_cities WHERE id=? AND country_id=? LIMIT 1"
-    ).bind(id,p.country_id).first();
-
-    if(!c)return null;
-
-    const b=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_city_buildings
-         WHERE city_id=?
-         ORDER BY building_type`
-    ).bind(id).all();
-
-    const q=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_city_queue
-         WHERE city_id=? AND status='ACTIVE'
-         ORDER BY finish_at ASC`
-    ).bind(id).all();
-
-    return {
-        ...c,
-        buildings:b.results||[],
-        queue:q.results||[]
+    const data={
+        INFRASTRUCTURE:{
+            fa:"زیرساخت شهری",
+            desc:"افزایش ظرفیت و پایداری زیرساخت شهر",
+            baseCost:12000,
+            baseTime:900,
+            effects:{
+                infrastructure:4,
+                stability:1
+            }
+        },
+        INDUSTRY:{
+            fa:"مجتمع صنعتی",
+            desc:"افزایش ظرفیت تولید و خروجی اقتصادی",
+            baseCost:18000,
+            baseTime:1200,
+            effects:{
+                industry:5,
+                economy:3
+            }
+        },
+        POWER:{
+            fa:"شبکه انرژی",
+            desc:"افزایش ظرفیت و بهره‌وری انرژی",
+            baseCost:16000,
+            baseTime:1000,
+            effects:{
+                energy:6,
+                efficiency:2
+            }
+        },
+        RESEARCH:{
+            fa:"مرکز تحقیقات",
+            desc:"افزایش ظرفیت تحقیقاتی شهر",
+            baseCost:22000,
+            baseTime:1500,
+            effects:{
+                research:5
+            }
+        },
+        COMMERCE:{
+            fa:"مرکز تجاری",
+            desc:"افزایش درآمد و فعالیت اقتصادی",
+            baseCost:15000,
+            baseTime:1100,
+            effects:{
+                economy:4
+            }
+        },
+        RESIDENTIAL:{
+            fa:"شبکه مسکونی",
+            desc:"افزایش ظرفیت شهری و پایداری",
+            baseCost:10000,
+            baseTime:800,
+            effects:{
+                population:2,
+                stability:2
+            }
+        }
     };
+
+    return data[t]||null;
 }
 
-async function economy(e,p){
-    await ensureCountry(e,p.country_id);
-
-    const s=await e.DB.prepare(
-        "SELECT * FROM tw_nexus_economy_state WHERE country_id=? LIMIT 1"
-    ).bind(p.country_id).first();
-
-    const c=await e.DB.prepare(
-        `SELECT
-         COALESCE(SUM(economy_output),0) AS output,
-         COALESCE(SUM(production),0) AS production,
-         COALESCE(SUM(research_output),0) AS research
-         FROM tw_nexus_cities WHERE country_id=?`
-    ).bind(p.country_id).first();
-
-    const citiesCount=await e.DB.prepare(
-        "SELECT COUNT(*) AS c FROM tw_nexus_cities WHERE country_id=?"
-    ).bind(p.country_id).first();
-
-    return {
-        ...s,
-        city_count:N(citiesCount?.c),
-        national_output:N(c?.output),
-        production:N(c?.production),
-        research_output:N(c?.research)
-    };
+function COST(base,level){
+    return Math.floor(
+        N(base)*
+        Math.pow(1.55,Math.max(0,level-1))
+    );
 }
 
-async function energy(e,p){
-    await ensureCountry(e,p.country_id);
-
-    const s=await e.DB.prepare(
-        "SELECT * FROM tw_nexus_energy_state WHERE country_id=? LIMIT 1"
-    ).bind(p.country_id).first();
-
-    const src=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_energy_sources
-         WHERE country_id=? AND active=1
-         ORDER BY level DESC,id ASC`
-    ).bind(p.country_id).all();
-
-    const c=await e.DB.prepare(
-        `SELECT
-         COALESCE(SUM(energy_capacity),0) AS capacity,
-         COALESCE(SUM(energy_consumption),0) AS consumption
-         FROM tw_nexus_cities WHERE country_id=?`
-    ).bind(p.country_id).first();
-
-    const generation=N(s?.generation);
-    const consumption=N(c?.consumption)||N(s?.consumption);
-    const reserve=Math.max(0,generation-consumption);
-
-    return {
-        ...s,
-        generation,
-        consumption,
-        reserve,
-        city_capacity:N(c?.capacity),
-        sources:src.results||[]
-    };
+function TIME(base,level){
+    return Math.floor(
+        N(base)*
+        Math.pow(1.30,Math.max(0,level-1))
+    );
 }
 
-async function research(e,p){
-    const r=await e.DB.prepare(
-        `SELECT
-         r.*,
-         COALESCE(pr.level,0) AS player_level,
-         COALESCE(pr.progress,0) AS progress,
-         COALESCE(pr.status,'LOCKED') AS player_status,
-         pr.started_at,
-         pr.finish_at
-         FROM tw_nexus_research r
-         LEFT JOIN tw_nexus_player_research pr
-         ON pr.research_id=r.id AND pr.player_id=?
-         WHERE r.active=1
-         ORDER BY r.category,r.id`
-    ).bind(p.id).all();
-
-    return r.results||[];
+async function WALLET(db,player){
+    return await db.prepare(`
+        SELECT *
+        FROM player_wallets
+        WHERE player_id=?
+        LIMIT 1
+    `).bind(player.id).first().catch(()=>null);
 }
 
-async function startResearch(e,p,id){
-    const r=await e.DB.prepare(
-        "SELECT * FROM tw_nexus_research WHERE id=? AND active=1 LIMIT 1"
-    ).bind(id).first();
+async function MONEY(db,player){
+    const wallet=await WALLET(db,player);
+    return N(wallet?.money??wallet?.balance??wallet?.delta);
+}
 
-    if(!r)return J({success:false,error:"Research not found"},404);
+async function TAKE(db,player,amount){
+    const wallet=await WALLET(db,player);
+    if(!wallet)return false;
 
-    const current=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_player_research
-         WHERE player_id=? AND research_id=? LIMIT 1`
-    ).bind(p.id,id).first();
+    const field=
+        wallet.money!==undefined?"money":
+        wallet.balance!==undefined?"balance":
+        wallet.delta!==undefined?"delta":null;
 
-    const currentLevel=N(current?.level);
+    if(!field)return false;
 
-    if(currentLevel>=N(r.max_level))
-        return J({success:false,error:"Research already maxed"},400);
+    const current=N(wallet[field]);
+    if(current<amount)return false;
 
-    if(current?.status==="RESEARCHING")
-        return J({success:false,error:"Research already running"},400);
+    await db.prepare(`
+        UPDATE player_wallets
+        SET ${field}=?
+        WHERE player_id=?
+    `).bind(current-amount,player.id).run();
 
-    const level=currentLevel+1;
-    const cost=N(r.base_cost)*level;
-    const time=N(r.base_time)*level;
-    const finish=NOW()+time*1000;
+    return true;
+}
 
-    const wallet=await e.DB.prepare(
-        "SELECT * FROM player_wallets WHERE player_id=? LIMIT 1"
-    ).bind(p.id).first();
+async function CITYBUILDINGS(db,cityId){
+    const rows=await db.prepare(`
+        SELECT *
+        FROM tw_city_buildings
+        WHERE city_id=?
+        ORDER BY id ASC
+    `).bind(cityId).all();
 
-    if(!wallet)return J({success:false,error:"Wallet not found"},400);
-
-    const money=N(wallet.balance??wallet.money??wallet.amount);
-
-    if(money<cost)
-        return J({success:false,error:"Insufficient funds",required:cost,balance:money},400);
-
-    const column=wallet.balance!==undefined
-        ?"balance"
-        :wallet.money!==undefined
-            ?"money"
-            :"amount";
-
-    await e.DB.prepare(
-        `UPDATE player_wallets SET ${column}=${column}-? WHERE player_id=?`
-    ).bind(cost,p.id).run();
-
-    if(current){
-        await e.DB.prepare(
-            `UPDATE tw_nexus_player_research
-             SET level=?,progress=0,status='RESEARCHING',
-                 started_at=?,finish_at=?,updated_at=?
-             WHERE player_id=? AND research_id=?`
-        ).bind(level,NOW(),finish,NOW(),p.id,id).run();
-    }else{
-        await e.DB.prepare(
-            `INSERT INTO tw_nexus_player_research
-             (player_id,research_id,level,progress,status,started_at,finish_at,updated_at)
-             VALUES(?,?,?,?,?,?,?,?)`
-        ).bind(
-            p.id,id,level,0,"RESEARCHING",NOW(),finish,NOW()
-        ).run();
-    }
-
-    return J({
-        success:true,
-        research_id:id,
-        level,
-        cost,
-        finish_at:finish
+    return (rows.results||[]).map(x=>{
+        const info=BUILDINGINFO(x.building_type);
+        return {
+            id:x.id,
+            type:x.building_type,
+            name:info?.fa||x.building_type,
+            description:info?.desc||"",
+            level:N(x.level),
+            active:N(x.active)===1,
+            construction_until:N(x.construction_until),
+            upgrade_cost:COST(info?.baseCost||10000,N(x.level)+1),
+            upgrade_time:TIME(info?.baseTime||900,N(x.level)+1),
+            effects:info?.effects||{}
+        };
     });
 }
 
-async function upgradeCity(e,p,id){
-    const c=await e.DB.prepare(
-        "SELECT * FROM tw_nexus_cities WHERE id=? AND country_id=? LIMIT 1"
-    ).bind(id,p.country_id).first();
+async function QUEUE(db,cityId){
+    const rows=await db.prepare(`
+        SELECT *
+        FROM tw_city_construction_queue
+        WHERE city_id=?
+          AND status='ACTIVE'
+        ORDER BY finish_at ASC,id ASC
+    `).bind(cityId).all();
 
-    if(!c)return J({success:false,error:"City not found"},404);
+    return rows.results||[];
+}
 
-    const level=N(c.level);
-    const next=level+1;
-    const cost=50000*next;
-    const finish=NOW()+900000;
+function REALCITY(row){
+    return {
+        id:N(row.id),
+        name:row.name_fa,
+        name_en:row.name_en,
+        code:row.code,
+        capital:N(row.is_capital)===1,
+        population:N(row.population),
+        population_year:N(row.population_year),
+        area_km2:N(row.area_km2),
+        electricity_consumption_gwh:N(row.electricity_consumption_gwh),
+        electricity_consumption_year:N(row.electricity_consumption_year),
+        electricity_generation_gwh:N(row.electricity_generation_gwh),
+        electricity_generation_year:N(row.electricity_generation_year),
+        source:row.data_source||""
+    };
+}
 
-    const active=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_city_queue
-         WHERE city_id=? AND status='ACTIVE'
-         LIMIT 1`
-    ).bind(id).first();
+function GAMECITY(row){
+    return {
+        level:N(row.level)||1,
+        infrastructure_level:N(row.infrastructure_level)||1,
+        industry_level:N(row.industry_level)||1,
+        energy_level:N(row.energy_level)||1,
+        research_level:N(row.research_level)||1,
+        stability:N(row.stability)||80
+    };
+}
 
-    if(active)return J({success:false,error:"City already upgrading"},400);
+async function LISTCITIES(env,player){
+    const db=env.DB;
+    const country=await COUNTRY(db,player);
 
-    const wallet=await e.DB.prepare(
-        "SELECT * FROM player_wallets WHERE player_id=? LIMIT 1"
-    ).bind(p.id).first();
+    if(!country){
+        return J({
+            success:false,
+            error:"COUNTRY_NOT_SELECTED",
+            message:"ابتدا کشور خود را انتخاب کنید"
+        },400);
+    }
 
-    if(!wallet)return J({success:false,error:"Wallet not found"},400);
+    const rows=await db.prepare(`
+        SELECT
+            rc.*,
+            gs.level,
+            gs.infrastructure_level,
+            gs.industry_level,
+            gs.energy_level,
+            gs.research_level,
+            gs.stability
+        FROM tw_real_cities rc
+        LEFT JOIN tw_city_game_state gs
+            ON gs.city_id=rc.id
+        WHERE rc.country_id=?
+        ORDER BY rc.is_capital DESC,rc.population DESC,rc.id ASC
+    `).bind(country.country_id).all();
 
-    const money=N(wallet.balance??wallet.money??wallet.amount);
+    for(const city of rows.results||[]){
+        await INITCITY(db,city.id);
+    }
 
-    if(money<cost)
-        return J({success:false,error:"Insufficient funds",required:cost,balance:money},400);
+    const refreshed=await db.prepare(`
+        SELECT
+            rc.*,
+            gs.level,
+            gs.infrastructure_level,
+            gs.industry_level,
+            gs.energy_level,
+            gs.research_level,
+            gs.stability
+        FROM tw_real_cities rc
+        LEFT JOIN tw_city_game_state gs
+            ON gs.city_id=rc.id
+        WHERE rc.country_id=?
+        ORDER BY rc.is_capital DESC,rc.population DESC,rc.id ASC
+    `).bind(country.country_id).all();
 
-    const column=wallet.balance!==undefined
-        ?"balance"
-        :wallet.money!==undefined
-            ?"money"
-            :"amount";
+    return J({
+        success:true,
+        country:{
+            id:N(country.country_id),
+            name:country.name,
+            code:country.code,
+            flag:country.flag,
+            capital:country.capital_name_fa||"",
+            population:N(country.real_population||country.population),
+            population_year:N(country.population_year),
+            area_km2:N(country.area_km2),
+            gdp_usd:N(country.gdp_usd),
+            gdp_year:N(country.gdp_year),
+            electricity_consumption_gwh:N(country.electricity_consumption_gwh),
+            electricity_consumption_year:N(country.electricity_consumption_year),
+            electricity_generation_gwh:N(country.electricity_generation_gwh),
+            electricity_generation_year:N(country.electricity_generation_year),
+            electricity_access_percent:N(country.electricity_access_percent),
+            source:country.data_source||""
+        },
+        cities:(refreshed.results||[]).map(x=>({
+            real:REALCITY(x),
+            game:GAMECITY(x)
+        }))
+    });
+}
 
-    await e.DB.prepare(
-        `UPDATE player_wallets SET ${column}=${column}-? WHERE player_id=?`
-    ).bind(cost,p.id).run();
+async function CITYDETAIL(env,player,cityId){
+    const db=env.DB;
 
-    await e.DB.prepare(
-        `INSERT INTO tw_nexus_city_queue
+    const city=await CITY(db,player,cityId);
+
+    if(!city){
+        return J({
+            success:false,
+            error:"CITY_NOT_FOUND",
+            message:"شهر پیدا نشد"
+        },404);
+    }
+
+    await INITCITY(db,city.id);
+    await COMPLETEQUEUE(db,city.id);
+
+    const fresh=await CITY(db,player,cityId);
+    const buildings=await CITYBUILDINGS(db,city.id);
+    const queue=await QUEUE(db,city.id);
+    const money=await MONEY(db,player);
+
+    const country=await COUNTRY(db,player);
+
+    return J({
+        success:true,
+        city:{
+            real:REALCITY(fresh),
+            game:GAMECITY(fresh)
+        },
+        country:{
+            id:N(country.country_id),
+            name:country.name,
+            code:country.code,
+            flag:country.flag,
+            capital:country.capital_name_fa||""
+        },
+        economy:{
+            wallet:money,
+            base_output:
+                Math.floor(
+                    N(fresh.population)/100000+
+                    N(fresh.gdp_usd)/1000000000
+                ),
+            industry_level:N(fresh.industry_level)||1
+        },
+        energy:{
+            real_consumption_gwh:N(fresh.electricity_consumption_gwh),
+            real_generation_gwh:N(fresh.electricity_generation_gwh),
+            data_year:
+                N(fresh.electricity_consumption_year)||
+                N(fresh.electricity_generation_year),
+            game_energy_level:N(fresh.energy_level)||1,
+            source:fresh.data_source||""
+        },
+        buildings,
+        queue
+    });
+}
+
+async function UPGRADECITY(env,player,cityId){
+    const db=env.DB;
+    const city=await CITY(db,player,cityId);
+
+    if(!city){
+        return J({
+            success:false,
+            error:"CITY_NOT_FOUND",
+            message:"شهر پیدا نشد"
+        },404);
+    }
+
+    await INITCITY(db,cityId);
+    await COMPLETEQUEUE(db,cityId);
+
+    const state=await db.prepare(`
+        SELECT *
+        FROM tw_city_game_state
+        WHERE city_id=?
+        LIMIT 1
+    `).bind(cityId).first();
+
+    const level=N(state?.level)||1;
+    const maxLevel=20;
+
+    if(level>=maxLevel){
+        return J({
+            success:false,
+            error:"MAX_LEVEL",
+            message:"سطح شهر به حداکثر رسیده است"
+        },400);
+    }
+
+    const active=await db.prepare(`
+        SELECT id
+        FROM tw_city_construction_queue
+        WHERE city_id=?
+          AND status='ACTIVE'
+        LIMIT 1
+    `).bind(cityId).first();
+
+    if(active){
+        return J({
+            success:false,
+            error:"QUEUE_BUSY",
+            message:"شهر در حال ساخت یا ارتقا است"
+        },400);
+    }
+
+    const cost=COST(50000,level+1);
+    const time=TIME(1800,level+1);
+
+    const money=await MONEY(db,player);
+
+    if(money<cost){
+        return J({
+            success:false,
+            error:"INSUFFICIENT_FUNDS",
+            message:"موجودی کافی نیست",
+            required:cost,
+            wallet:money
+        },400);
+    }
+
+    const taken=await TAKE(db,player,cost);
+
+    if(!taken){
+        return J({
+            success:false,
+            error:"PAYMENT_FAILED",
+            message:"پرداخت انجام نشد"
+        },400);
+    }
+
+    const finish=NOW()+time*1000;
+
+    await db.prepare(`
+        INSERT INTO tw_city_construction_queue
         (city_id,action_type,target_type,target_level,cost,finish_at,status,created_at)
-        VALUES(?,?,?,?,?,?,?,?)`
-    ).bind(
-        id,
-        "UPGRADE",
-        "CITY",
-        next,
+        VALUES(?,?,?,?,?,?,'ACTIVE',?)
+    `).bind(
+        cityId,
+        "BUILDING",
+        type,
+        target,
         cost,
         finish,
-        "ACTIVE",
         NOW()
     ).run();
 
+    await db.prepare(`
+        UPDATE tw_city_buildings
+        SET construction_until=?,
+            updated_at=?
+        WHERE city_id=?
+          AND building_type=?
+    `).bind(finish,NOW(),cityId,type).run();
+
+    await newsFromEvent(env,{
+        type:"CITY_BUILDING_UPGRADE_STARTED",
+        title:"ارتقای ساختمان آغاز شد",
+        description:`ارتقای ${info.fa} در شهر ${city.name_fa} آغاز شد`,
+        country_id:player.country_id,
+        player_id:player.id
+    }).catch(()=>null);
+
     return J({
         success:true,
-        city_id:id,
-        target_level:next,
+        message:"ارتقای ساختمان آغاز شد",
+        city_id:cityId,
+        building_type:type,
+        current_level:level,
+        target_level:target,
         cost,
-        finish_at:finish
+        finish_at:finish,
+        duration_seconds:time
     });
 }
 
-async function tick(e,countryId){
-    const now=NOW();
+async function BUILDINGS(env,player,cityId){
+    const db=env.DB;
+    const city=await CITY(db,player,cityId);
 
-    const queues=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_city_queue
-         WHERE status='ACTIVE' AND finish_at<=?`
-    ).bind(now).all();
-
-    for(const q of queues.results||[]){
-        const c=await e.DB.prepare(
-            "SELECT * FROM tw_nexus_cities WHERE id=? AND country_id=? LIMIT 1"
-        ).bind(q.city_id,countryId).first();
-
-        if(!c)continue;
-
-        await e.DB.prepare(
-            `UPDATE tw_nexus_cities
-             SET level=?,
-                 production=MIN(100,production+5),
-                 infrastructure=MIN(100,infrastructure+5),
-                 stability=MIN(100,stability+2),
-                 economy_output=economy_output+1000
-             WHERE id=?`
-        ).bind(q.target_level,q.city_id).run();
-
-        await e.DB.prepare(
-            "UPDATE tw_nexus_city_queue SET status='COMPLETED' WHERE id=?"
-        ).bind(q.id).run();
+    if(!city){
+        return J({
+            success:false,
+            error:"CITY_NOT_FOUND",
+            message:"شهر پیدا نشد"
+        },404);
     }
 
-    const rq=await e.DB.prepare(
-        `SELECT * FROM tw_nexus_player_research
-         WHERE status='RESEARCHING' AND finish_at<=?`
-    ).bind(now).all();
+    await INITCITY(db,cityId);
+    await COMPLETEQUEUE(db,cityId);
 
-    for(const r of rq.results||[]){
-        await e.DB.prepare(
-            `UPDATE tw_nexus_player_research
-             SET progress=100,status='COMPLETED',updated_at=?
-             WHERE id=?`
-        ).bind(now,r.id).run();
+    return J({
+        success:true,
+        city_id:cityId,
+        buildings:await CITYBUILDINGS(db,cityId)
+    });
+}
+
+async function CITYENERGY(env,player,cityId){
+    const db=env.DB;
+    const city=await CITY(db,player,cityId);
+
+    if(!city){
+        return J({
+            success:false,
+            error:"CITY_NOT_FOUND",
+            message:"شهر پیدا نشد"
+        },404);
     }
+
+    const buildings=await CITYBUILDINGS(db,cityId);
+
+    let powerLevel=1;
+    let powerBonus=0;
+
+    for(const b of buildings){
+        if(b.type==="POWER"){
+            powerLevel=b.level;
+            powerBonus=(b.level-1)*6;
+        }
+    }
+
+    return J({
+        success:true,
+        city_id:cityId,
+        real:{
+            consumption_gwh:N(city.electricity_consumption_gwh),
+            consumption_year:N(city.electricity_consumption_year),
+            generation_gwh:N(city.electricity_generation_gwh),
+            generation_year:N(city.electricity_generation_year),
+            source:city.data_source||""
+        },
+        game:{
+            energy_level:N(city.energy_level)||1,
+            power_building_level:powerLevel,
+            capacity_bonus:powerBonus
+        }
+    });
+}
+
+async function CITYECONOMY(env,player,cityId){
+    const db=env.DB;
+    const city=await CITY(db,player,cityId);
+
+    if(!city){
+        return J({
+            success:false,
+            error:"CITY_NOT_FOUND",
+            message:"شهر پیدا نشد"
+        },404);
+    }
+
+    const buildings=await CITYBUILDINGS(db,cityId);
+
+    let industry=1;
+    let commerce=1;
+
+    for(const b of buildings){
+        if(b.type==="INDUSTRY")industry=b.level;
+        if(b.type==="COMMERCE")commerce=b.level;
+    }
+
+    const realGdp=N(city.gdp_usd);
+
+    const baseOutput=Math.floor(
+        N(city.population)/100000+
+        realGdp/1000000000
+    );
+
+    const multiplier=
+        1+
+        Math.max(0,industry-1)*0.05+
+        Math.max(0,commerce-1)*0.04;
+
+    return J({
+        success:true,
+        city_id:cityId,
+        real:{
+            population:N(city.population),
+            population_year:N(city.population_year),
+            gdp_usd:realGdp,
+            gdp_year:N(city.gdp_year),
+            source:city.data_source||""
+        },
+        game:{
+            industry_level:industry,
+            commerce_level:commerce,
+            base_output:baseOutput,
+            estimated_game_output:Math.floor(baseOutput*multiplier)
+        }
+    });
+}
+
+async function CITYQUEUE(env,player,cityId){
+    const db=env.DB;
+    const city=await CITY(db,player,cityId);
+
+    if(!city){
+        return J({
+            success:false,
+            error:"CITY_NOT_FOUND",
+            message:"شهر پیدا نشد"
+        },404);
+    }
+
+    await COMPLETEQUEUE(db,cityId);
+
+    return J({
+        success:true,
+        city_id:cityId,
+        queue:await QUEUE(db,cityId),
+        server_time:NOW()
+    });
+}
+
+async function ROOT(env,player){
+    const db=env.DB;
+    const country=await COUNTRY(db,player);
+
+    if(!country){
+        return J({
+            success:true,
+            country:null,
+            cities:[]
+        });
+    }
+
+    const count=await db.prepare(`
+        SELECT COUNT(*) AS total
+        FROM tw_real_cities
+        WHERE country_id=?
+    `).bind(player.country_id).first();
+
+    return J({
+        success:true,
+        country:{
+            id:N(country.country_id),
+            name:country.name,
+            code:country.code,
+            flag:country.flag,
+            capital:country.capital_name_fa||""
+        },
+        real_data:{
+            population:N(country.real_population||country.population),
+            population_year:N(country.population_year),
+            area_km2:N(country.area_km2),
+            gdp_usd:N(country.gdp_usd),
+            gdp_year:N(country.gdp_year),
+            electricity_consumption_gwh:N(country.electricity_consumption_gwh),
+            electricity_generation_gwh:N(country.electricity_generation_gwh),
+            electricity_access_percent:N(country.electricity_access_percent),
+            source:country.data_source||""
+        },
+        city_count:N(count?.total)
+    });
 }
 
 export async function nexus(request,env){
     try{
-        if(request.method==="OPTIONS")return J({success:true});
+        await ENSURETABLES(env.DB);
 
-        const p=await player(env,request);
+        const player=await PLAYER(env,request);
+        const auth=AUTH(player);
 
-        if(!p)return J({
-            success:false,
-            error:"Authentication required"
-        },401);
+        if(auth)return auth;
 
-        if(!p.country_id)return J({
-            success:false,
-            error:"Country not selected"
-        },400);
-
-        await tick(env,p.country_id);
-
-        const u=new URL(request.url);
-        const path=u.pathname.replace(/\/+$/,"");
+        const url=new URL(request.url);
+        const path=url.pathname.replace(/\/+/g,"/");
         const parts=path.split("/").filter(Boolean);
-        const method=request.method;
+        const method=request.method.toUpperCase();
 
+        /*
+         * /api/nexus
+         */
         if(path==="/api/nexus"&&method==="GET"){
-            const cs=await cities(env,p);
-            const ec=await economy(env,p);
-            const en=await energy(env,p);
-            const re=await research(env,p);
-
-            return J({
-                success:true,
-                nexus:"DELTA NEXUS",
-                cities:cs,
-                economy:ec,
-                energy:en,
-                research:re
-            });
+            return await ROOT({
+                DB:env.DB,
+                request
+            },player);
         }
 
-        if(path==="/api/nexus/cities"&&method==="GET"){
-            return J({
-                success:true,
-                cities:await cities(env,p)
-            });
+        /*
+         * /api/nexus/cities
+         */
+        if(
+            path==="/api/nexus/cities"&&
+            method==="GET"
+        ){
+            return await LISTCITIES(env,player);
         }
 
-        if(parts[2]==="cities"&&parts.length===4&&method==="GET"){
-            const c=await city(env,p,N(parts[3]));
-
-            if(!c)return J({
-                success:false,
-                error:"City not found"
-            },404);
-
-            return J({
-                success:true,
-                city:c
-            });
+        /*
+         * /api/nexus/cities/:id
+         */
+        if(
+            parts[0]==="api"&&
+            parts[1]==="nexus"&&
+            parts[2]==="cities"&&
+            parts.length===4&&
+            method==="GET"
+        ){
+            return await CITYDETAIL(
+                env,
+                player,
+                N(parts[3])
+            );
         }
 
-        if(parts[2]==="cities"&&parts.length===4&&parts[4]==="upgrade"&&method==="POST"){
-            return upgradeCity(env,p,N(parts[3]));
+        /*
+         * /api/nexus/cities/:id/buildings
+         */
+        if(
+            parts[0]==="api"&&
+            parts[1]==="nexus"&&
+            parts[2]==="cities"&&
+            parts.length===5&&
+            parts[4]==="buildings"&&
+            method==="GET"
+        ){
+            return await BUILDINGS(
+                env,
+                player,
+                N(parts[3])
+            );
         }
 
-        if(path==="/api/nexus/economy"&&method==="GET"){
-            return J({
-                success:true,
-                economy:await economy(env,p)
-            });
+        /*
+         * /api/nexus/cities/:id/buildings/upgrade
+         */
+        if(
+            parts[0]==="api"&&
+            parts[1]==="nexus"&&
+            parts[2]==="cities"&&
+            parts.length===6&&
+            parts[4]==="buildings"&&
+            parts[5]==="upgrade"&&
+            method==="POST"
+        ){
+            return await UPGRADEBUILDING(
+                {
+                    DB:env.DB,
+                    request
+                },
+                player,
+                N(parts[3])
+            );
         }
 
-        if(path==="/api/nexus/energy"&&method==="GET"){
-            return J({
-                success:true,
-                energy:await energy(env,p)
-            });
+        /*
+         * /api/nexus/cities/:id/upgrade
+         */
+        if(
+            parts[0]==="api"&&
+            parts[1]==="nexus"&&
+            parts[2]==="cities"&&
+            parts.length===5&&
+            parts[4]==="upgrade"&&
+            method==="POST"
+        ){
+            return await UPGRADECITY(
+                {
+                    DB:env.DB,
+                    request
+                },
+                player,
+                N(parts[3])
+            );
         }
 
-        if(path==="/api/nexus/research"&&method==="GET"){
-            return J({
-                success:true,
-                research:await research(env,p)
-            });
+        /*
+         * /api/nexus/cities/:id/energy
+         */
+        if(
+            parts[0]==="api"&&
+            parts[1]==="nexus"&&
+            parts[2]==="cities"&&
+            parts.length===5&&
+            parts[4]==="energy"&&
+            method==="GET"
+        ){
+            return await CITYENERGY(
+                env,
+                player,
+                N(parts[3])
+            );
         }
 
-        if(path==="/api/nexus/research/start"&&method==="POST"){
-            const b=await body(request);
-            return startResearch(env,p,N(b.research_id||b.id));
+        /*
+         * /api/nexus/cities/:id/economy
+         */
+        if(
+            parts[0]==="api"&&
+            parts[1]==="nexus"&&
+            parts[2]==="cities"&&
+            parts.length===5&&
+            parts[4]==="economy"&&
+            method==="GET"
+        ){
+            return await CITYECONOMY(
+                env,
+                player,
+                N(parts[3])
+            );
+        }
+
+        /*
+         * /api/nexus/cities/:id/queue
+         */
+        if(
+            parts[0]==="api"&&
+            parts[1]==="nexus"&&
+            parts[2]==="cities"&&
+            parts.length===5&&
+            parts[4]==="queue"&&
+            method==="GET"
+        ){
+            return await CITYQUEUE(
+                env,
+                player,
+                N(parts[3])
+            );
         }
 
         return J({
             success:false,
-            error:"Nexus endpoint not found",
-            path
+            error:"NEXUS_ROUTE_NOT_FOUND",
+            message:"مسیر Nexus پیدا نشد"
         },404);
 
-    }catch(e){
+    }catch(error){
+        console.error("NEXUS_ERROR",error);
+
         return J({
             success:false,
-            error:e?.message||String(e)
+            error:"NEXUS_INTERNAL_ERROR",
+            message:"خطای داخلی Nexus",
+            detail:String(error?.message||error)
         },500);
     }
-}
+            }

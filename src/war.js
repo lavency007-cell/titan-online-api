@@ -35,6 +35,10 @@ async function SCHEMA(e){
  await q(`CREATE TABLE IF NOT EXISTS tw_war_region_progress(id INTEGER PRIMARY KEY AUTOINCREMENT,war_id INTEGER NOT NULL,region_id INTEGER NOT NULL,pressure INTEGER DEFAULT 0,advance INTEGER DEFAULT 0,conflict INTEGER DEFAULT 0,occupation INTEGER DEFAULT 0,stability INTEGER DEFAULT 0,attacker_control INTEGER DEFAULT 0,defender_control INTEGER DEFAULT 100,status TEXT DEFAULT 'CONTROLLED',updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,UNIQUE(war_id,region_id))`);
  await q(`CREATE TABLE IF NOT EXISTS tw_war_operation_units(id INTEGER PRIMARY KEY AUTOINCREMENT,operation_id INTEGER NOT NULL,item_id INTEGER NOT NULL,amount INTEGER DEFAULT 1,power INTEGER DEFAULT 0,created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
  await q(`CREATE TABLE IF NOT EXISTS tw_war_sanctions(id INTEGER PRIMARY KEY AUTOINCREMENT,war_id INTEGER,issuer_country_id INTEGER NOT NULL,target_country_id INTEGER NOT NULL,type TEXT DEFAULT 'ECONOMIC',strength INTEGER DEFAULT 1,cost INTEGER DEFAULT 0,attacker_profit INTEGER DEFAULT 0,target_loss INTEGER DEFAULT 0,duration INTEGER DEFAULT 86400,expires_at TEXT,status TEXT DEFAULT 'ACTIVE',created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+ await q(`CREATE TABLE IF NOT EXISTS tw_war_equipment(id INTEGER PRIMARY KEY AUTOINCREMENT,war_id INTEGER NOT NULL,player_id INTEGER NOT NULL,item_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1,created_at INTEGER NOT NULL)`);
+ await q(`CREATE INDEX IF NOT EXISTS idx_tw_war_equipment_war ON tw_war_equipment(war_id)`);
+ await q(`CREATE INDEX IF NOT EXISTS idx_tw_war_equipment_player ON tw_war_equipment(player_id)`);
+ await q(`CREATE INDEX IF NOT EXISTS idx_tw_war_equipment_item ON tw_war_equipment(item_id)`);
 }
 
 function MULTI(i){return MULT[Math.max(0,Math.min(4,N(i)-1))]||1}
@@ -134,6 +138,52 @@ async function CREATE(e){
  const regs=await SEEDREGIONS(db,target),rid=N(b.region_id||b.target_region_id)||N(regs[0]?.id);
  const reg=await REGION(db,rid);
  if(!reg||N(reg.country_id)!==dc)return J({success:false,error:"منطقه هدف نامعتبر است"},400);
+ const requestedEquipment=Array.isArray(b.equipment)?b.equipment:[];
+
+const validatedEquipment=[];
+
+for(const x of requestedEquipment){
+
+ const itemId=N(x.item_id||x.id);
+ const quantity=Math.max(0,Math.floor(N(x.quantity)||0));
+
+ if(!itemId||quantity<=0)continue;
+
+ const item=await db.prepare(
+  `SELECT id,name,active FROM tw_store_items WHERE id=? AND active=1`
+ ).bind(itemId).first();
+
+ if(!item){
+  return J({
+   success:false,
+   error:"تجهیزات انتخاب‌شده نامعتبر است",
+   item_id:itemId
+  },400);
+ }
+
+ const inv=await db.prepare(
+  `SELECT amount FROM tw_inventory WHERE player_id=? AND item_id=?`
+ ).bind(N(p.id),itemId).first();
+
+ const available=N(inv?.amount);
+
+ if(available<quantity){
+  return J({
+   success:false,
+   error:`تعداد کافی از ${item.name} موجود نیست`,
+   item_id:itemId,
+   requested:quantity,
+   available
+  },400);
+ }
+
+ validatedEquipment.push({
+  item_id:itemId,
+  quantity,
+  available,
+  name:item.name
+ });
+}
  const active=await db.prepare(`SELECT id FROM tw_wars WHERE status IN ('ACTIVE','PENDING') AND ((attacker_country_id=? AND defender_country_id=?) OR (attacker_country_id=? AND defender_country_id=?)) LIMIT 1`).bind(N(p.country_id),dc,dc,N(p.country_id)).first();
  if(active)return J({success:false,error:"این دو کشور در حال حاضر درگیر جنگ هستند",war_id:N(active.id)},409);
  const start=WCOST(i),maint=MAINT(i),total=start+maint;
@@ -155,6 +205,43 @@ async function CREATE(e){
  try{await db.prepare(`INSERT INTO tw_economy_transactions(player_id,type,amount,balance_after,description,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)`).bind(N(p.id),"WAR_START",-total,N(wlt.money)-total,`هزینه آغاز جنگ ${id}`).run()}catch{}
  await EVENT(e,id,"WAR_DECLARED",p.country_id,dc,{intensity:i,region_id:rid,cost:total});
  return J({success:true,war_id:id,intensity:i,target_region:reg,cost:{start,maintenance,total}});
+}
+for(const x of validatedEquipment){
+
+ const result=await db.prepare(
+  `UPDATE tw_inventory
+   SET amount=amount-?,updated_at=CURRENT_TIMESTAMP
+   WHERE player_id=? AND item_id=? AND amount>=?`
+ ).bind(
+  x.quantity,
+  N(p.id),
+  x.item_id,
+  x.quantity
+ ).run();
+
+ if(!result?.success){
+  return J({
+   success:false,
+   error:"کسر تجهیزات از موجودی انجام نشد",
+   war_id:id
+  },500);
+ }
+
+ await db.prepare(
+  `INSERT INTO tw_war_equipment(
+   war_id,
+   player_id,
+   item_id,
+   quantity,
+   created_at
+  ) VALUES(?,?,?,?,?)`
+ ).bind(
+  id,
+  N(p.id),
+  x.item_id,
+  x.quantity,
+  NOW()
+ ).run();
 }
 
 async function LOADOUT(e,pid,loadout){

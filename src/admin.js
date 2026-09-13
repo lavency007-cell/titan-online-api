@@ -683,3 +683,4 @@ export async function admin(request,env){
 export async function adminTelegramWebhook(request,env){
  return TELEGRAM_WEBHOOK(request,env);
 }
+export{getAuthContext,REQUIRE,ADMIN_LOG};

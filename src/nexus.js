@@ -2091,11 +2091,6 @@ export async function nexus(
       });
     }
 
-    const cityMatch=
-      p.match(
-        /^\/api\/nexus\/cities\/(\d+)$/
-      );
-
         const cityMatch=
       p.match(
         /^\/api\/nexus\/cities\/(\d+)$/

@@ -112,6 +112,21 @@ function sourceFor(type){
       "Global Affairs"
     ]);
   }
+  if(
+ t.includes("UN_")||
+ t.includes("UNITED")||
+ t.includes("COUNCIL")||
+ t.includes("RESOLUTION")||
+ t.includes("SANCTION")
+){
+ return pick([
+  "DELTA World",
+  "International Desk",
+  "World Report",
+  "Global Affairs",
+  "DELTA News"
+ ]);
+  }
 
   if(
     t.includes("CRISIS")||

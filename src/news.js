@@ -165,10 +165,16 @@ function categoryFor(type){
   ){
     return "world";
   }
-
-  return "global";
+if(
+ t.includes("UN_")||
+ t.includes("UNITED")||
+ t.includes("COUNCIL")||
+ t.includes("RESOLUTION")||
+ t.includes("SANCTION")
+){
+ return "global";
 }
-
+  
 function titleFor(event,countryName){
   const type=T(event.event_type).toUpperCase();
   const country=safe(countryName,"یک کشور");

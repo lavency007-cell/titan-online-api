@@ -1,3 +1,4 @@
+import{un}from"./un.js";
 import {economy} from "./economy.js";
 import {admin,adminTelegramWebhook} from "./admin.js";
 import {handleMessenger} from "./messenger.js";
@@ -968,6 +969,8 @@ return J({success:false,error:String(e)},500);
    if(p==="/api/game/buildings"||p==="/api/game/equipment"||p==="/api/game/technology"||p==="/api/game/medical")return economy(request,env);
 
    if(p.startsWith("/api/messenger/")||p.startsWith("/api/chat/")||p.startsWith("/api/public-chat/")||p.startsWith("/api/private-chat/"))return handleMessenger(request,env);
+
+   if(p==="/api/un"||p.startsWith("/api/un/"))return await un(request,env);
 
    if(p==="/api/countries"&&method==="GET")return COUNTRIES(request,env);
    if(p==="/api/player/me"&&method==="GET")return PLAYER_ME(request,env);

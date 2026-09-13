@@ -280,22 +280,581 @@ async function COUNTRIES(request,env){
 
 async function PLAYER_ME(request,env){
  try{
-  const u=new URL(request.url);
-  const tg=u.searchParams.get("telegram_id");
-  const auth=P(request);
-  let p=null;
-  if(tg)p=await env.DB.prepare("SELECT * FROM players WHERE telegram_id=? LIMIT 1").bind(String(tg)).first();
-  if(!p&&auth){
-   const s=await env.AUTH_KV.get(`session:${auth}`);
-   if(s){
-    const x=JSON.parse(s);
-    p=await env.DB.prepare("SELECT * FROM players WHERE id=? LIMIT 1").bind(x.player_id).first();
-   }
+  if(!env.DB){
+   return J({
+    success:false,
+    error:"database_not_configured"
+   },500);
   }
-  if(!p)return J({success:false,error:"player_not_found"},404);
-  return J({success:true,player:p});
- }catch(e){return J({success:false,error:String(e)},500)}
-}
+
+  const u=new URL(request.url);
+
+  const queryTelegramId=
+    u.searchParams.get("telegram_id");
+
+  const authToken=
+    P(request);
+
+  let player=null;
+  let authTelegramId=null;
+
+  /*
+  =========================================================
+  1. AUTHENTICATION
+  =========================================================
+  */
+
+  if(authToken&&env.AUTH_KV){
+
+   try{
+
+    const raw=
+      await env.AUTH_KV.get(
+        `session:${authToken}`
+      );
+
+    if(raw){
+
+     const session=
+       JSON.parse(raw);
+
+     if(session?.player_id){
+
+      player=
+        await env.DB
+          .prepare(
+            "SELECT * FROM players WHERE id=? LIMIT 1"
+          )
+          .bind(
+            Number(session.player_id)
+          )
+          .first();
+
+      if(session.telegram_id){
+       authTelegramId=
+         String(session.telegram_id);
+      }
+
+     }
+
+    }
+
+   }catch(e){
+
+    console.log(
+      "PLAYER_ME_SESSION:",
+      String(e)
+    );
+
+   }
+
+  }
+
+  /*
+  =========================================================
+  2. TELEGRAM FALLBACK
+  =========================================================
+  */
+
+  if(!player&&queryTelegramId){
+
+   player=
+     await env.DB
+       .prepare(
+         "SELECT * FROM players WHERE telegram_id=? LIMIT 1"
+       )
+       .bind(
+         String(queryTelegramId)
+       )
+       .first();
+
+  }
+
+  if(!player){
+
+   return J({
+    success:false,
+    error:"player_not_found"
+   },404);
+
+  }
+
+  /*
+  =========================================================
+  3. COUNTRY
+  =========================================================
+  */
+
+  let country=null;
+
+  if(player.country_id){
+
+   try{
+
+    country=
+      await env.DB
+        .prepare(`
+          SELECT
+            id,
+            name,
+            code,
+            flag,
+            treasury,
+            population,
+            created_at
+          FROM countries
+          WHERE id=?
+          LIMIT 1
+        `)
+        .bind(
+          Number(player.country_id)
+        )
+        .first();
+
+   }catch(e){
+
+    console.log(
+      "PLAYER_ME_COUNTRY:",
+      String(e)
+    );
+
+   }
+
+  }
+
+  /*
+  =========================================================
+  4. REAL COUNTRY DATA
+  =========================================================
+  */
+
+  let realCountry=null;
+
+  if(player.country_id){
+
+   try{
+
+    realCountry=
+      await env.DB
+        .prepare(`
+          SELECT
+            id,
+            country_id,
+            iso2,
+            iso3,
+            name_fa,
+            name_en,
+            capital_name_fa,
+            capital_name_en,
+            population,
+            population_year,
+            area_km2,
+            gdp_usd,
+            gdp_year,
+            electricity_consumption_gwh,
+            electricity_consumption_year,
+            electricity_generation_gwh,
+            electricity_generation_year,
+            electricity_access_percent,
+            data_source,
+            updated_at
+          FROM tw_real_countries
+          WHERE country_id=?
+          LIMIT 1
+        `)
+        .bind(
+          Number(player.country_id)
+        )
+        .first();
+
+   }catch(e){
+
+    /*
+    جدول اطلاعات واقعی کشور ممکن است هنوز
+    برای بعضی حساب‌ها/کشورها وجود نداشته باشد.
+    در این حالت پروفایل نباید خراب شود.
+    */
+
+    realCountry=null;
+
+   }
+
+  }
+
+  /*
+  =========================================================
+  5. WALLET
+  =========================================================
+  */
+
+  let wallet=null;
+
+  try{
+
+   wallet=
+     await env.DB
+       .prepare(`
+         SELECT *
+         FROM player_wallets
+         WHERE player_id=?
+         LIMIT 1
+       `)
+       .bind(
+         Number(player.id)
+       )
+       .first();
+
+  }catch(e){
+
+   wallet=null;
+
+  }
+
+  /*
+  =========================================================
+  6. REFERRAL CODE
+  =========================================================
+  */
+
+  let referralCode=null;
+
+  try{
+
+   await env.DB
+     .prepare(`
+       CREATE TABLE IF NOT EXISTS tw_referral_codes(
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         code TEXT NOT NULL UNIQUE,
+         player_id INTEGER NOT NULL,
+         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+       )
+     `)
+     .run();
+
+   const existing=
+     await env.DB
+       .prepare(`
+         SELECT
+           id,
+           code,
+           player_id,
+           created_at
+         FROM tw_referral_codes
+         WHERE player_id=?
+         LIMIT 1
+       `)
+       .bind(
+         Number(player.id)
+       )
+       .first();
+
+   if(existing){
+
+    referralCode=existing;
+
+   }else{
+
+    const code=
+      `TITAN${String(player.id).padStart(6,"0")}`;
+
+    await env.DB
+      .prepare(`
+        INSERT OR IGNORE INTO tw_referral_codes(
+          code,
+          player_id
+        )
+        VALUES(?,?)
+      `)
+      .bind(
+        code,
+        Number(player.id)
+      )
+      .run();
+
+    referralCode=
+      await env.DB
+        .prepare(`
+          SELECT
+            id,
+            code,
+            player_id,
+            created_at
+          FROM tw_referral_codes
+          WHERE player_id=?
+          LIMIT 1
+        `)
+        .bind(
+          Number(player.id)
+        )
+        .first();
+
+   }
+
+  }catch(e){
+
+   console.log(
+    "PLAYER_ME_REFERRAL_CODE:",
+    String(e)
+   );
+
+  }
+
+  /*
+  =========================================================
+  7. REFERRAL COUNT
+  =========================================================
+  */
+
+  let referralCount=0;
+
+  try{
+
+   const r=
+     await env.DB
+       .prepare(`
+         SELECT COUNT(*) AS count
+         FROM tw_referrals
+         WHERE referrer_player_id=?
+       `)
+       .bind(
+         Number(player.id)
+       )
+       .first();
+
+   referralCount=
+     Number(r?.count||0);
+
+  }catch(e){
+
+   /*
+   جدول referrals ممکن است هنوز خالی یا
+   در نسخه قدیمی Worker وجود داشته باشد.
+   */
+
+   referralCount=0;
+
+  }
+
+  /*
+  =========================================================
+  8. INVENTORY COUNT
+  =========================================================
+  */
+
+  let inventoryItems=0;
+
+  try{
+
+   const r=
+     await env.DB
+       .prepare(`
+         SELECT
+           COALESCE(SUM(amount),0) AS total
+         FROM tw_inventory
+         WHERE player_id=?
+       `)
+       .bind(
+         Number(player.id)
+       )
+       .first();
+
+   inventoryItems=
+     Number(r?.total||0);
+
+  }catch(e){
+
+   inventoryItems=0;
+
+  }
+
+  /*
+  =========================================================
+  9. ARMY
+  =========================================================
+  */
+
+  let army=null;
+
+  try{
+
+   army=
+     await env.DB
+       .prepare(`
+         SELECT *
+         FROM tw_army
+         WHERE player_id=?
+         LIMIT 1
+       `)
+       .bind(
+         Number(player.id)
+       )
+       .first();
+
+  }catch(e){
+
+   army=null;
+
+  }
+
+  /*
+  =========================================================
+  10. PROFILE RESPONSE
+  =========================================================
+  */
+
+  const money=
+    Number(
+      wallet?.money ??
+      wallet?.balance ??
+      wallet?.amount ??
+      0
+    );
+
+  const username=
+    String(
+      player.username||
+      "فرمانده"
+    );
+
+  const responsePlayer={
+    ...player,
+
+    /*
+    Basic
+    */
+
+    player_id:
+      Number(player.id),
+
+    username,
+
+    telegram_id:
+      String(player.telegram_id||""),
+
+    /*
+    Country
+    */
+
+    country_id:
+      player.country_id
+        ? Number(player.country_id)
+        : null,
+
+    country_name:
+      country?.name||
+      realCountry?.name_fa||
+      null,
+
+    country_code:
+      country?.code||
+      realCountry?.iso2||
+      null,
+
+    country_flag:
+      country?.flag||
+      null,
+
+    /*
+    Economy
+    */
+
+    money,
+
+    delta:
+      money,
+
+    /*
+    Referral
+    */
+
+    referral_code:
+      referralCode?.code||
+      null,
+
+    referral_count:
+      referralCount,
+
+    /*
+    Inventory / Army
+    */
+
+    inventory_items:
+      inventoryItems,
+
+    army:
+
+      army||null
+
+  };
+
+  /*
+  =========================================================
+  11. FINAL RESPONSE
+  =========================================================
+  */
+
+  return J({
+
+    success:true,
+
+    player:responsePlayer,
+
+    country:country||null,
+
+    real_country:realCountry||null,
+
+    wallet:wallet||{
+      player_id:Number(player.id),
+      money:money
+    },
+
+    referrals:{
+      code:
+        referralCode?.code||
+        null,
+
+      count:
+        referralCount
+    },
+
+    stats:{
+      inventory_items:
+        inventoryItems,
+
+      referral_count:
+        referralCount
+    },
+
+    authenticated:
+      !!player,
+
+    session:{
+      authenticated:
+        !!authToken,
+
+      telegram_id:
+        authTelegramId||
+        String(player.telegram_id||"")
+    }
+
+  });
+
+ }catch(e){
+
+  console.log(
+    "PLAYER_ME:",
+    String(e)
+  );
+
+  return J({
+    success:false,
+    error:"player_me_failed",
+    message:String(e)
+  },500);
+
+ }
+                 }
+  
 
 async function SELECT_COUNTRY(request,env){
  try{

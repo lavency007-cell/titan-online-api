@@ -93,11 +93,123 @@ async function PROFILE_UPDATE(r,e){
 }
 async function PROFILE_STATUS(r,e){const x=RU(r,e);if(x.error)return x.error;const b=await BODY(r),on=BOOL(b.online);await ENSURE_PROFILE(e,x.user);if(on)await TOUCH(e,x.user.telegram_id);await e.DB.prepare(`UPDATE tw_user_profiles SET online=?,last_seen=?,updated_at=? WHERE telegram_id=?`).bind(on?1:0,NOW(),NOW(),x.user.telegram_id).run();return J({success:true,online:on})}
 async function CHATS(r,e){
- const x=RU(r,e);if(x.error)return x.error;await ENSURE_PROFILE(e,x.user);await TOUCH(e,x.user.telegram_id);
- const rows=await ALL(e,`SELECT c.*,m.role,m.last_read_id,m.muted_until,m.banned_until,m.can_post,(SELECT COUNT(*)FROM tw_messages z WHERE z.conversation_id=c.id AND z.id>COALESCE(m.last_read_id,0)AND z.deleted=0)unread_count,(SELECT z.id FROM tw_messages z WHERE z.conversation_id=c.id ORDER BY z.id DESC LIMIT 1)last_message_id,(SELECT z.content FROM tw_messages z WHERE z.conversation_id=c.id ORDER BY z.id DESC LIMIT 1)last_message,(SELECT z.created_at FROM tw_messages z WHERE z.conversation_id=c.id ORDER BY z.id DESC LIMIT 1)last_message_at,(SELECT z.sender_display_name FROM tw_messages z WHERE z.conversation_id=c.id ORDER BY z.id DESC LIMIT 1)last_sender FROM tw_conversation_members m JOIN tw_conversations c ON c.id=m.conversation_id WHERE m.telegram_id=? AND c.is_active=1 AND COALESCE(m.banned_until,0)<=? ORDER BY COALESCE(last_message_id,0)DESC,c.updated_at DESC`,x.user.telegram_id,NOW());
+ const x=RU(r,e);
+ if(x.error)return x.error;
+ await ENSURE_PROFILE(e,x.user);
+ await TOUCH(e,x.user.telegram_id);
+ const rows=await ALL(e,`
+ SELECT
+  c.id,
+  c.type,
+  c.name,
+  c.description,
+  c.owner_telegram_id,
+  c.avatar,
+  c.is_public,
+  c.is_active,
+  c.context_type,
+  c.context_id,
+  c.discoverable,
+  c.slow_mode_seconds,
+  c.locked,
+  c.read_only,
+  c.created_at,
+  c.updated_at,
+  m.role,
+  m.last_read_id,
+  m.muted_until,
+  m.banned_until,
+  m.can_post,
+  (
+   SELECT COUNT(*)
+   FROM tw_messages z
+   WHERE z.conversation_id=c.id
+   AND z.id>COALESCE(m.last_read_id,0)
+   AND COALESCE(z.deleted,0)=0
+  ) AS unread_count,
+  (
+   SELECT z.id
+   FROM tw_messages z
+   WHERE z.conversation_id=c.id
+   ORDER BY z.id DESC
+   LIMIT 1
+  ) AS last_message_id,
+  (
+   SELECT z.content
+   FROM tw_messages z
+   WHERE z.conversation_id=c.id
+   ORDER BY z.id DESC
+   LIMIT 1
+  ) AS last_message,
+  (
+   SELECT z.created_at
+   FROM tw_messages z
+   WHERE z.conversation_id=c.id
+   ORDER BY z.id DESC
+   LIMIT 1
+  ) AS last_message_at,
+  (
+   SELECT z.sender_display_name
+   FROM tw_messages z
+   WHERE z.conversation_id=c.id
+   ORDER BY z.id DESC
+   LIMIT 1
+  ) AS last_sender
+ FROM tw_conversation_members m
+ JOIN tw_conversations c
+ ON c.id=m.conversation_id
+ WHERE m.telegram_id=?
+ AND c.is_active=1
+ AND COALESCE(m.banned_until,0)<=?
+ ORDER BY c.updated_at DESC,c.id DESC
+ `,x.user.telegram_id,NOW());
  const out=[];
- for(const z of rows){let title=z.name||"گفتگو",av="",un="";if(z.type==="private"){const p=await ONE(e,`SELECT telegram_id FROM tw_conversation_members WHERE conversation_id=? AND telegram_id<>? LIMIT 1`,z.id,x.user.telegram_id);if(p){const q=await PUBLIC_PROFILE(e,p.telegram_id);if(q){title=q.display_name;av=q.avatar;un=q.username}}}out.push({id:Number(z.id),type:z.type,title,username:un,avatar:av,description:z.description||"",role:z.role||"member",unread_count:Number(z.unread_count||0),last_message:z.last_message||"",last_message_at:Number(z.last_message_at||0),last_sender:z.last_sender||"",public:Number(z.is_public||0)===1,locked:Number(z.locked||0)===1,read_only:Number(z.read_only||0)===1,slow_mode_seconds:Number(z.slow_mode_seconds||0)})}
- return J({success:true,conversations:out,chats:out});
+ for(const z of rows){
+  let title=z.name||"گفتگو",av="",un="";
+  if(z.type==="private"){
+   const p=await ONE(e,`
+    SELECT telegram_id
+    FROM tw_conversation_members
+    WHERE conversation_id=?
+    AND telegram_id<>?
+    LIMIT 1
+   `,z.id,x.user.telegram_id);
+   if(p){
+    const q=await PUBLIC_PROFILE(e,p.telegram_id);
+    if(q){
+     title=q.display_name||q.username||"فرمانده";
+     av=q.avatar||"";
+     un=q.username||"";
+    }
+   }
+  }
+  out.push({
+   id:Number(z.id),
+   conversation_id:Number(z.id),
+   type:z.type||"group",
+   title,
+   name:title,
+   username:un,
+   avatar:av,
+   description:z.description||"",
+   role:z.role||"member",
+   unread_count:Number(z.unread_count||0),
+   last_message:z.last_message||"",
+   last_message_at:Number(z.last_message_at||0),
+   last_message_id:Number(z.last_message_id||0),
+   last_sender:z.last_sender||"",
+   public:Number(z.is_public||0)===1,
+   locked:Number(z.locked||0)===1,
+   read_only:Number(z.read_only||0)===1,
+   slow_mode_seconds:Number(z.slow_mode_seconds||0),
+   can_post:Number(z.can_post||0)===1
+  });
+ }
+ return J({
+  success:true,
+  conversations:out,
+  chats:out
+ });
 }
 async function CREATE(r,e){
  const x=RU(r,e);if(x.error)return x.error;if(!await LIMIT(e,`create:${x.user.telegram_id}`,8,3600))return J({success:false,error:"rate_limited"},429);

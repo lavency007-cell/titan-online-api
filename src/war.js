@@ -1458,6 +1458,65 @@ async function VIEW(e,id){
  });
 }
 
+async function LIST(e){
+ const db=DB(e),p=await PLAYER(e);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+
+ await SCHEMA(e);
+
+ const rows=(await db.prepare(`
+  SELECT *
+  FROM tw_wars
+  ORDER BY
+   CASE status
+    WHEN 'ACTIVE' THEN 1
+    WHEN 'PENDING' THEN 2
+    ELSE 3
+   END,
+   id DESC
+  LIMIT 100
+ `).all()).results||[];
+
+ for(const w of rows){
+  const attacker=await db.prepare(`
+   SELECT id,name,code,flag
+   FROM countries
+   WHERE id=?
+  `).bind(N(w.attacker_country_id)).first();
+
+  const defender=await db.prepare(`
+   SELECT id,name,code,flag
+   FROM countries
+   WHERE id=?
+  `).bind(N(w.defender_country_id)).first();
+
+  const region=await REGION(
+   db,
+   N(w.target_region_id)
+  );
+
+  const progress=region?await db.prepare(`
+   SELECT *
+   FROM tw_war_region_progress
+   WHERE war_id=? AND region_id=?
+   LIMIT 1
+  `).bind(
+   N(w.id),
+   N(region.id)
+  ).first():null;
+
+  w.attacker=attacker||null;
+  w.defender=defender||null;
+  w.target_region=region||null;
+  w.region_progress=progress||null;
+ }
+
+ return J({
+  success:true,
+  wars:rows
+ });
+}
+
 async function SUMMARY(e,id){
  const db=DB(e);
  const w=await W(db,id);

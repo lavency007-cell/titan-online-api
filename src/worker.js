@@ -9,6 +9,7 @@ import {equipment} from "./equipment.js";
 import {news,newsFromEvent} from "./news.js";
 import {nexus} from "./nexus.js";
 import{crisis}from"./crisis.js";
+import{warCore}from"./warcore.js";
 
 const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store"}});
 const C=(r)=>r.headers.get("content-type")?.includes("application/json");
@@ -1052,6 +1053,7 @@ if (p.startsWith("/api/alliances")) {
 
    if(p.startsWith("/api/nexus"))return await nexus(request,env);
    if(p.startsWith("/api/crisis"))return await crisis(request,env);
+   if(p.startsWith("/api/war-core"))return await warCore(request,env);
 
    return J({success:false,error:"Route not found",path:p},404);
   }catch(e){

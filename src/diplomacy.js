@@ -91,42 +91,33 @@ async function relationList(r,e){
  return J({success:true,relations:(x.results||[]).map(v=>({...v,calculated_status:calcStatus(v)}))});
 }
 async function relationAction(r,e){
- const p=await player(r,e);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const a=N(p.country_id),bdy=await B(r),b=N(bdy.target_country_id||bdy.country_id);
- if(!a||!b||a===b)return J({success:false,error:"invalid_countries"},400);
- if(!await country(e,b))return J({success:false,error:"country_not_found"},404);
- const action=U(bdy.action);
- const valid=["TRADE","DIPLOMATIC_GESTURE","MEDIATION","MILITARY_COOPERATION","ECONOMIC_PARTNERSHIP","PUBLIC_SUPPORT","PRESSURE","THREAT","DEESCALATE","BUILD_INFLUENCE"];
- if(!valid.includes(action))return J({success:false,error:"invalid_action"},400);
- const d=DB(e),r=await relation(e,a,b),direct=N(r.country_a_id)===a;
- let trust=0,tension=0,trade=0,mil=0,dep=0,shared=0,influence=0;
- if(action==="TRADE"){trust=4;tension=-3;trade=8;dep=4}
- if(action==="DIPLOMATIC_GESTURE"){trust=6;tension=-5}
- if(action==="MEDIATION"){trust=3;tension=-7;influence=3}
- if(action==="MILITARY_COOPERATION"){trust=5;tension=-2;mil=8}
- if(action==="ECONOMIC_PARTNERSHIP"){trust=5;tension=-4;trade=5;dep=8}
- if(action==="PUBLIC_SUPPORT"){trust=2;tension=-2}
- if(action==="PRESSURE"){trust=-4;tension=8;influence=5}
- if(action==="THREAT"){trust=-8;tension=15;influence=3}
- if(action==="DEESCALATE"){trust=3;tension=-12}
- if(action==="BUILD_INFLUENCE"){influence=10}
- const nv={
-  trust:clamp(N(r.trust)+trust),
-  tension:clamp(N(r.tension)+tension),
-  trade:clamp(N(r.trade)+trade),
-  military_cooperation:clamp(N(r.military_cooperation)+mil),
-  economic_dependency:clamp(N(r.economic_dependency)+dep),
-  shared_interests:clamp(N(r.shared_interests)+shared),
-  influence:clamp((direct?N(r.influence_a):N(r.influence_b))+influence)
- };
- const now=NOW();
- const sets=direct?`trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_a=?,last_action=?,updated_at=?`:`trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_b=?,last_action=?,updated_at=?`;
- const vals=[nv.trust,nv.tension,nv.trade,nv.military_cooperation,nv.economic_dependency,nv.shared_interests,nv.influence,action,now];
- vals.push(N(r.id));
- await d.prepare(`UPDATE tw_diplomacy SET ${sets} WHERE id=?`).bind(...vals).run();
- const nr=await relation(e,a,b);
- return J({success:true,action,relation:relationView(nr,a,b),calculated_status:calcStatus(nr)});
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+const a=N(p.country_id),bdy=await B(r),b=N(bdy.target_country_id||bdy.country_id);
+if(!a||!b||a===b)return J({success:false,error:"invalid_countries"},400);
+if(!await country(e,b))return J({success:false,error:"country_not_found"},404);
+const action=U(bdy.action);
+const valid=["TRADE","DIPLOMATIC_GESTURE","MEDIATION","MILITARY_COOPERATION","ECONOMIC_PARTNERSHIP","PUBLIC_SUPPORT","PRESSURE","THREAT","DEESCALATE","BUILD_INFLUENCE"];
+if(!valid.includes(action))return J({success:false,error:"invalid_action"},400);
+const d=DB(e),rel=await relation(e,a,b),direct=N(rel.country_a_id)===a;
+let trust=0,tension=0,trade=0,mil=0,dep=0,shared=0,influence=0;
+if(action==="TRADE"){trust=4;tension=-3;trade=8;dep=4}
+if(action==="DIPLOMATIC_GESTURE"){trust=6;tension=-5}
+if(action==="MEDIATION"){trust=3;tension=-7;influence=3}
+if(action==="MILITARY_COOPERATION"){trust=5;tension=-2;mil=8}
+if(action==="ECONOMIC_PARTNERSHIP"){trust=5;tension=-4;trade=5;dep=8}
+if(action==="PUBLIC_SUPPORT"){trust=2;tension=-2}
+if(action==="PRESSURE"){trust=-4;tension=8;influence=5}
+if(action==="THREAT"){trust=-8;tension=15;influence=3}
+if(action==="DEESCALATE"){trust=3;tension=-12}
+if(action==="BUILD_INFLUENCE"){influence=10}
+const nv={trust:clamp(N(rel.trust)+trust),tension:clamp(N(rel.tension)+tension),trade:clamp(N(rel.trade)+trade),military_cooperation:clamp(N(rel.military_cooperation)+mil),economic_dependency:clamp(N(rel.economic_dependency)+dep),shared_interests:clamp(N(rel.shared_interests)+shared),influence:clamp((direct?N(rel.influence_a):N(rel.influence_b))+influence)};
+const now=NOW();
+const sets=direct?`trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_a=?,last_action=?,updated_at=?`:`trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_b=?,last_action=?,updated_at=?`;
+const vals=[nv.trust,nv.tension,nv.trade,nv.military_cooperation,nv.economic_dependency,nv.shared_interests,nv.influence,action,now,N(rel.id)];
+await d.prepare(`UPDATE tw_diplomacy SET ${sets} WHERE id=?`).bind(...vals).run();
+const nr=await relation(e,a,b);
+return J({success:true,action,relation:relationView(nr,a,b),calculated_status:calcStatus(nr)});
 }
 async function createPlay(r,e){
  const p=await player(r,e);
@@ -260,7 +251,8 @@ if(nt>=90&&nw>=75)return authorizeWar(e,id);
 return J({success:true,play:await getPlay(e,id)});
 }
 async function recalcPlay(e,id){
-const d=DB(e),pl=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE id=?`).bind(N(id)).first();
+const d=DB(e);
+const pl=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE id=?`).bind(N(id)).first();
 if(!pl)return;
 const x=await d.prepare(`SELECT * FROM tw_diplomatic_support WHERE play_id=?`).bind(N(id)).all();
 let ai=0,at=0,interest=0;
@@ -269,8 +261,11 @@ interest+=N(s.interest);
 if(U(s.side)==="INITIATOR")ai+=N(s.support);
 if(U(s.side)==="TARGET")at+=N(s.support);
 }
-const balance=clamp(50+(ai-at)*.25),international=clamp(Math.round(interest/Math.max(1,(x.results||[]).length)));
-await d.prepare(`UPDATE tw_diplomatic_plays SET war_support=?,peace_support=?,international_interest=?,updated_at=? WHERE id=?`).bind(clamp(N(pl.war_support)+(balance-50)*.15),clamp(N(pl.peace_support)+(50-balance)*.15),international,NOW(),N(id)).run();
+const balance=clamp(50+(ai-at)*.25);
+const international=clamp(Math.round(interest/Math.max(1,(x.results||[]).length)));
+const warSupport=clamp(N(pl.war_support)+(balance-50)*.15);
+const peaceSupport=clamp(N(pl.peace_support)+(50-balance)*.15);
+await d.prepare(`UPDATE tw_diplomatic_plays SET war_support=?,peace_support=?,international_interest=?,updated_at=? WHERE id=?`).bind(warSupport,peaceSupport,international,NOW(),N(id)).run();
 }
 async function resolvePlay(e,id,resolution){
 const d=DB(e),pl=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE id=?`).bind(N(id)).first();

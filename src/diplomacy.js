@@ -423,18 +423,51 @@ await d.prepare("UPDATE tw_diplomatic_plays SET status=?,outcome=?,war_authorize
 await d.prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(p.country_id),"RESOLVED","نتیجه بازی دیپلماتیک",`نتیجه نهایی: ${outcome}`,now).run();
 return J({success:true,outcome,war_authorized:authorized,play:await getPlayObject(e,id)})
 }
-async function authorizeWar(r,e,id){
-const p=await player(r,e);
-if(!p)return J({success:false,error:"unauthorized"},401);
-await schema(e);
-const d=DB(e),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
-if(!pl)return J({success:false,error:"play_not_found"},404);
-if(N(p.country_id)!==N(pl.initiator_country_id))return J({success:false,error:"not_initiator"},403);
-if(N(pl.war_support)<60||N(pl.escalation)<50)return J({success:false,error:"war_not_authorized",war_support:N(pl.war_support),escalation:N(pl.escalation)},400);
-const now=NOW();
-await d.prepare("UPDATE tw_diplomatic_plays SET status='WAR_AUTHORIZED',war_authorized=1,updated_at=? WHERE id=?").bind(now,N(id)).run();
-await d.prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(p.country_id),"WAR_AUTHORIZED","جنگ مجاز شد","بازی دیپلماتیک به مرحله مجوز جنگ رسید.",now).run();
-return J({success:true,war_authorized:1,play:await getPlayObject(e,id)})
+async function authorizeWar(e,id){
+ const db=DB(e),p=await player(e);
+ if(!db)return J({success:false,error:"اتصال دیتابیس برقرار نیست"},500);
+ if(!p)return J({success:false,error:"احراز هویت ناموفق است"},401);
+ const pid=N(id);
+ if(!pid)return J({success:false,error:"شناسه بازی دیپلماتیک نامعتبر است"},400);
+ const pl=await getPlayObject(db,pid);
+ if(!pl)return J({success:false,error:"بازی دیپلماتیک پیدا نشد"},404);
+ const initiator=N(pl.initiator_country_id||pl.attacker_country_id||pl.country_a_id||pl.country_id);
+ const target=N(pl.target_country_id||pl.defender_country_id||pl.country_b_id||pl.target_id);
+ if(!initiator||!target)return J({success:false,error:"طرف‌های بازی دیپلماتیک مشخص نیستند"},400);
+ if(N(p.country_id)!==initiator)return J({success:false,error:"فقط کشور آغازکننده می‌تواند جنگ را مجاز کند"},403);
+ const status=T(pl.status);
+ if(["WAR_AUTHORIZED","WAR"].includes(status)){
+  const existing=await db.prepare(`SELECT * FROM tw_wars WHERE diplomatic_play_id=? ORDER BY id DESC LIMIT 1`).bind(pid).first().catch(()=>null);
+  if(existing)return J({success:true,already_authorized:true,war_id:N(existing.id),status:existing.status,diplomatic_play_id:pid,war:existing});
+ }
+ const ws=N(pl.war_support);
+ const esc=N(pl.escalation);
+ if(ws<60)return J({success:false,error:"حمایت جنگی هنوز برای آغاز جنگ کافی نیست",code:"WAR_SUPPORT_TOO_LOW",war_support:ws,required:60},400);
+ if(esc<50)return J({success:false,error:"تنش هنوز برای آغاز جنگ کافی نیست",code:"ESCALATION_TOO_LOW",escalation:esc,required:50},400);
+ const relation=await db.prepare(`SELECT * FROM tw_diplomacy WHERE ((country_a_id=? AND country_b_id=?) OR (country_a_id=? AND country_b_id=?)) LIMIT 1`).bind(initiator,target,target,initiator).first().catch(()=>null);
+ const tension=N(relation?.tension);
+ if(tension<40)return J({success:false,error:"تنش میان دو کشور هنوز به سطح لازم نرسیده است",code:"TENSION_TOO_LOW",tension,required:40},400);
+ await db.prepare(`UPDATE tw_diplomatic_plays SET status='WAR_AUTHORIZED',updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(pid).run();
+ await db.prepare(`INSERT INTO tw_diplomatic_events(play_id,actor_country_id,type,data,created_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)`).bind(pid,N(p.country_id),"WAR_AUTHORIZED",JSON.stringify({war_support:ws,escalation:esc,tension})).run().catch(()=>{});
+ const core=await createWarFromDiplomaticPlay(e,pid,{player_id:N(p.id),crisis_id:N(pl.crisis_id||pl.origin_crisis_id||0)||null});
+ if(!core?.success){
+  await db.prepare(`UPDATE tw_diplomatic_plays SET status='WAR_AUTHORIZATION_FAILED',updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(pid).run().catch(()=>{});
+  return J({success:false,error:core?.error||"War Core نتوانست جنگ را ایجاد کند",code:core?.code||"WAR_CORE_FAILED",war_core:core},500);
+ }
+ await db.prepare(`UPDATE tw_diplomatic_plays SET status='WAR_ACTIVE',updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(pid).run().catch(()=>{});
+ return J({
+  success:true,
+  authorized:true,
+  war_created:true,
+  war_id:N(core.war_id),
+  diplomatic_play_id:pid,
+  crisis_id:core.crisis_id||null,
+  status:"WAR_ACTIVE",
+  attacker_country_id:N(core.attacker_country_id),
+  defender_country_id:N(core.defender_country_id),
+  target_region_id:N(core.region_id),
+  war:core.war||null
+ });
 }
 async function dpEvent(e,id,type,countryId,title,content){
 await schema(e);

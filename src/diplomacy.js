@@ -1,3 +1,5 @@
+import{createWarFromDiplomaticPlay}from"./warcore.js";
+
 const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store"}});
 const B=async r=>{try{return await r.json()}catch{return{}}};
 const P=r=>(r.headers.get("authorization")||r.headers.get("x-admin-token")||"").replace(/^Bearer\s+/i,"").trim();

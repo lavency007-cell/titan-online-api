@@ -1,102 +1,205 @@
 const J=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json;charset=UTF-8","cache-control":"no-store"}});
 const B=async r=>{try{return await r.json()}catch{return{}}};
 const P=r=>(r.headers.get("authorization")||r.headers.get("x-admin-token")||"").replace(/^Bearer\s+/i,"").trim();
-const N=x=>Number(x||0);
-const S=x=>String(x??"");
-const U=x=>S(x).toUpperCase();
+const N=v=>Number(v||0);
+const U=v=>String(v||"").trim().toUpperCase();
 const NOW=()=>new Date().toISOString();
-const DB=e=>e?.DB;
-const KV=e=>e?.AUTH_KV;
-const clamp=(x,a=0,b=100)=>Math.max(a,Math.min(b,N(x)));
-const arr=x=>Array.isArray(x)?x:[];
-async function session(r,e){
- const t=P(r);
- if(!t)return null;
- try{
-  if(KV(e)){
-   const x=await KV(e).get(`session:${t}`);
-   if(x){const s=JSON.parse(x);if(s?.player_id)return s}
-  }
- }catch{}
- try{
-  const x=await DB(e).prepare(`SELECT * FROM player_sessions WHERE token=? LIMIT 1`).bind(t).first();
-  if(x)return x;
- }catch{}
- return null;
-}
+const clamp=(v,min=0,max=100)=>Math.max(min,Math.min(max,N(v)));
+const DB=e=>e.DB;
 async function player(r,e){
- const s=await session(r,e);
- if(!s)return null;
- try{return await DB(e).prepare(`SELECT * FROM players WHERE id=? LIMIT 1`).bind(N(s.player_id)).first()}catch{return null}
+const t=P(r);
+if(!t)return null;
+try{
+const s=await e.AUTH_KV.get(`session:${t}`);
+if(s){
+const x=JSON.parse(s);
+if(x&&x.player_id){
+const p=await DB(e).prepare("SELECT * FROM players WHERE id=?").bind(N(x.player_id)).first();
+if(p)return p;
 }
-async function schema(e){
- const d=DB(e);
- if(!d)return;
- const q=async x=>{try{await d.prepare(x).run()}catch(err){console.log("DIPLOMACY_SCHEMA",err?.message||err)}};
- await q(`CREATE TABLE IF NOT EXISTS tw_diplomacy(id INTEGER PRIMARY KEY AUTOINCREMENT,country_a_id INTEGER NOT NULL,country_b_id INTEGER NOT NULL,status TEXT DEFAULT 'NEUTRAL',trust INTEGER DEFAULT 50,tension INTEGER DEFAULT 0,influence_a INTEGER DEFAULT 0,influence_b INTEGER DEFAULT 0,trade INTEGER DEFAULT 0,military_cooperation INTEGER DEFAULT 0,economic_dependency INTEGER DEFAULT 0,shared_interests INTEGER DEFAULT 0,public_opinion_a INTEGER DEFAULT 50,public_opinion_b INTEGER DEFAULT 50,history INTEGER DEFAULT 0,last_action TEXT DEFAULT '',created_at TEXT,updated_at TEXT,UNIQUE(country_a_id,country_b_id))`);
- await q(`CREATE TABLE IF NOT EXISTS tw_diplomatic_plays(id INTEGER PRIMARY KEY AUTOINCREMENT,crisis_id INTEGER,initiator_country_id INTEGER NOT NULL,target_country_id INTEGER NOT NULL,status TEXT DEFAULT 'ACTIVE',phase TEXT DEFAULT 'ESCALATION',tension INTEGER DEFAULT 0,war_support INTEGER DEFAULT 0,peace_support INTEGER DEFAULT 50,international_interest INTEGER DEFAULT 0,deadline_at TEXT,war_authorized INTEGER DEFAULT 0,resolution TEXT,created_at TEXT,updated_at TEXT)`);
- await q(`CREATE TABLE IF NOT EXISTS tw_diplomatic_support(id INTEGER PRIMARY KEY AUTOINCREMENT,play_id INTEGER NOT NULL,country_id INTEGER NOT NULL,side TEXT DEFAULT 'NEUTRAL',support INTEGER DEFAULT 0,interest INTEGER DEFAULT 0,reason TEXT DEFAULT '',status TEXT DEFAULT 'ACTIVE',created_at TEXT,updated_at TEXT,UNIQUE(play_id,country_id))`);
- await q(`CREATE TABLE IF NOT EXISTS tw_diplomatic_actions(id INTEGER PRIMARY KEY AUTOINCREMENT,play_id INTEGER NOT NULL,country_id INTEGER NOT NULL,action TEXT NOT NULL,target_country_id INTEGER,side TEXT DEFAULT '',value INTEGER DEFAULT 0,message TEXT DEFAULT '',created_at TEXT)`);
- await q(`CREATE TABLE IF NOT EXISTS tw_diplomatic_demands(id INTEGER PRIMARY KEY AUTOINCREMENT,play_id INTEGER NOT NULL,country_id INTEGER NOT NULL,type TEXT DEFAULT 'POLITICAL',title TEXT NOT NULL,description TEXT DEFAULT '',value INTEGER DEFAULT 0,status TEXT DEFAULT 'OPEN',created_at TEXT,updated_at TEXT)`);
- await q(`CREATE TABLE IF NOT EXISTS tw_diplomatic_offers(id INTEGER PRIMARY KEY AUTOINCREMENT,play_id INTEGER NOT NULL,from_country_id INTEGER NOT NULL,to_country_id INTEGER NOT NULL,offer_type TEXT DEFAULT 'CONCESSION',title TEXT NOT NULL,description TEXT DEFAULT '',value INTEGER DEFAULT 0,status TEXT DEFAULT 'PENDING',parent_offer_id INTEGER,created_at TEXT,updated_at TEXT)`);
- await q(`CREATE TABLE IF NOT EXISTS tw_diplomatic_events(id INTEGER PRIMARY KEY AUTOINCREMENT,play_id INTEGER,crisis_id INTEGER,country_id INTEGER,type TEXT NOT NULL,data TEXT DEFAULT '{}',created_at TEXT)`);
- await q(`CREATE INDEX IF NOT EXISTS idx_dp_status ON tw_diplomatic_plays(status)`);
- await q(`CREATE INDEX IF NOT EXISTS idx_dp_support ON tw_diplomatic_support(play_id)`);
- await q(`CREATE INDEX IF NOT EXISTS idx_dp_actions ON tw_diplomatic_actions(play_id)`);
- await q(`CREATE INDEX IF NOT EXISTS idx_dp_events ON tw_diplomatic_events(play_id)`);
+}
+}catch{}
+try{
+const q=await DB(e).prepare("SELECT p.* FROM player_sessions s JOIN players p ON p.id=s.player_id WHERE s.token=? LIMIT 1").bind(t).first();
+return q||null;
+}catch{return null}
 }
 async function country(e,id){
- try{return await DB(e).prepare(`SELECT id,name,code,flag FROM countries WHERE id=? LIMIT 1`).bind(N(id)).first()}catch{return null}
+if(!N(id))return null;
+return await DB(e).prepare("SELECT * FROM countries WHERE id=?").bind(N(id)).first();
 }
-function pair(a,b){a=N(a);b=N(b);return a<b?[a,b]:[b,a]}
+async function schema(e){
+const d=DB(e);
+await d.batch([
+d.prepare(`CREATE TABLE IF NOT EXISTS tw_diplomacy(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+country_a_id INTEGER NOT NULL,
+country_b_id INTEGER NOT NULL,
+trust REAL DEFAULT 50,
+tension REAL DEFAULT 0,
+influence_a REAL DEFAULT 0,
+influence_b REAL DEFAULT 0,
+trade REAL DEFAULT 0,
+military_cooperation REAL DEFAULT 0,
+economic_dependency REAL DEFAULT 0,
+shared_interests REAL DEFAULT 0,
+public_opinion REAL DEFAULT 50,
+history REAL DEFAULT 50,
+last_action TEXT DEFAULT '',
+updated_at TEXT
+)`),
+d.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_tw_diplomacy_pair ON tw_diplomacy(country_a_id,country_b_id)`),
+d.prepare(`CREATE TABLE IF NOT EXISTS tw_diplomatic_plays(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+crisis_id INTEGER,
+initiator_country_id INTEGER NOT NULL,
+target_country_id INTEGER NOT NULL,
+status TEXT DEFAULT 'OPEN',
+demands TEXT DEFAULT '',
+concessions TEXT DEFAULT '',
+war_support REAL DEFAULT 0,
+peace_support REAL DEFAULT 50,
+international_interest REAL DEFAULT 0,
+escalation REAL DEFAULT 0,
+deadline TEXT,
+outcome TEXT DEFAULT '',
+war_authorized INTEGER DEFAULT 0,
+created_at TEXT,
+updated_at TEXT
+)`),
+d.prepare(`CREATE TABLE IF NOT EXISTS tw_diplomatic_support(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+play_id INTEGER NOT NULL,
+country_id INTEGER NOT NULL,
+side TEXT DEFAULT 'NEUTRAL',
+support REAL DEFAULT 0,
+interest REAL DEFAULT 0,
+created_at TEXT,
+updated_at TEXT
+)`),
+d.prepare(`CREATE TABLE IF NOT EXISTS tw_diplomatic_actions(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+play_id INTEGER NOT NULL,
+country_id INTEGER NOT NULL,
+action TEXT NOT NULL,
+value REAL DEFAULT 0,
+created_at TEXT
+)`),
+d.prepare(`CREATE TABLE IF NOT EXISTS tw_diplomatic_demands(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+play_id INTEGER NOT NULL,
+country_id INTEGER NOT NULL,
+target_country_id INTEGER,
+demand_type TEXT DEFAULT 'GENERAL',
+title TEXT DEFAULT '',
+description TEXT DEFAULT '',
+value REAL DEFAULT 0,
+status TEXT DEFAULT 'OPEN',
+created_at TEXT
+)`),
+d.prepare(`CREATE TABLE IF NOT EXISTS tw_diplomatic_offers(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+play_id INTEGER NOT NULL,
+country_id INTEGER NOT NULL,
+target_country_id INTEGER,
+offer_type TEXT DEFAULT 'GENERAL',
+title TEXT DEFAULT '',
+description TEXT DEFAULT '',
+value REAL DEFAULT 0,
+status TEXT DEFAULT 'OPEN',
+created_at TEXT,
+responded_at TEXT
+)`),
+d.prepare(`CREATE TABLE IF NOT EXISTS tw_diplomatic_events(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+play_id INTEGER,
+country_id INTEGER,
+type TEXT DEFAULT 'EVENT',
+title TEXT DEFAULT '',
+content TEXT DEFAULT '',
+created_at TEXT
+)`)
+]);
+try{await d.prepare("ALTER TABLE tw_diplomatic_plays ADD COLUMN concessions TEXT DEFAULT ''").run()}catch{}
+try{await d.prepare("ALTER TABLE tw_diplomatic_plays ADD COLUMN escalation REAL DEFAULT 0").run()}catch{}
+try{await d.prepare("ALTER TABLE tw_diplomatic_plays ADD COLUMN deadline TEXT").run()}catch{}
+try{await d.prepare("ALTER TABLE tw_diplomatic_plays ADD COLUMN outcome TEXT DEFAULT ''").run()}catch{}
+try{await d.prepare("ALTER TABLE tw_diplomatic_plays ADD COLUMN war_authorized INTEGER DEFAULT 0").run()}catch{}
+try{await d.prepare("ALTER TABLE tw_diplomatic_plays ADD COLUMN created_at TEXT").run()}catch{}
+try{await d.prepare("ALTER TABLE tw_diplomatic_plays ADD COLUMN updated_at TEXT").run()}catch{}
+}
+async function pair(e,a,b){
+a=N(a);b=N(b);
+if(a>b){const x=a;a=b;b=x}
+return[a,b]
+}
 async function relation(e,a,b){
- const [x,y]=pair(a,b),d=DB(e);
- let r=await d.prepare(`SELECT * FROM tw_diplomacy WHERE country_a_id=? AND country_b_id=? LIMIT 1`).bind(x,y).first();
- if(!r){
-  const now=NOW();
-  try{await d.prepare(`INSERT OR IGNORE INTO tw_diplomacy(country_a_id,country_b_id,status,trust,tension,influence_a,influence_b,trade,military_cooperation,economic_dependency,shared_interests,public_opinion_a,public_opinion_b,history,last_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(x,y,"NEUTRAL",50,0,0,0,0,0,0,0,50,50,0,"",now,now).run()}catch{}
-  r=await d.prepare(`SELECT * FROM tw_diplomacy WHERE country_a_id=? AND country_b_id=? LIMIT 1`).bind(x,y).first();
- }
- return r
-}
-function relationView(r,a,b){
- if(!r)return null;
- const direct=N(a)===N(r.country_a_id);
- return{...r,country_a:direct?N(r.country_a_id):N(r.country_b_id),country_b:direct?N(r.country_b_id):N(r.country_a_id),my_influence:direct?N(r.influence_a):N(r.influence_b),their_influence:direct?N(r.influence_b):N(r.influence_a),my_public_opinion:direct?N(r.public_opinion_a):N(r.public_opinion_b),their_public_opinion:direct?N(r.public_opinion_b):N(r.public_opinion_a)}
+[a,b]=await pair(e,a,b);
+let x=await DB(e).prepare("SELECT * FROM tw_diplomacy WHERE country_a_id=? AND country_b_id=? LIMIT 1").bind(a,b).first();
+if(x)return x;
+const t=NOW();
+await DB(e).prepare("INSERT INTO tw_diplomacy(country_a_id,country_b_id,trust,tension,influence_a,influence_b,trade,military_cooperation,economic_dependency,shared_interests,public_opinion,history,last_action,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(a,b,50,0,0,0,0,0,0,0,50,50,"",t).run();
+return await DB(e).prepare("SELECT * FROM tw_diplomacy WHERE country_a_id=? AND country_b_id=? LIMIT 1").bind(a,b).first()
 }
 function calcStatus(r){
- const t=N(r.tension),trust=N(r.trust),trade=N(r.trade),mil=N(r.military_cooperation);
- if(t>=80)return"HOSTILE";
- if(trust>=75&&mil>=60)return"ALLIANCE";
- if(trust>=65&&t<35)return"FRIENDLY";
- if(trust>=45&&t<60)return"NEUTRAL";
- if(t>=55)return"STRAINED";
- return"NEUTRAL";
+const t=N(r.tension);
+if(t>=85)return"WAR_THRESHOLD";
+if(t>=70)return"CONFRONTATION";
+if(t>=55)return"SEVERE_TENSION";
+if(t>=40)return"CRISIS";
+if(t>=25)return"CONCERN";
+return"CALM"
+}
+function relationView(r,a){
+const direct=N(r.country_a_id)===N(a);
+return{
+id:N(r.id),
+country_a_id:N(r.country_a_id),
+country_b_id:N(r.country_b_id),
+trust:Math.round(N(r.trust)),
+tension:Math.round(N(r.tension)),
+influence:Math.round(direct?N(r.influence_a):N(r.influence_b)),
+trade:Math.round(N(r.trade)),
+military_cooperation:Math.round(N(r.military_cooperation)),
+economic_dependency:Math.round(N(r.economic_dependency)),
+shared_interests:Math.round(N(r.shared_interests)),
+public_opinion:Math.round(N(r.public_opinion)),
+history:Math.round(N(r.history)),
+last_action:r.last_action||"",
+updated_at:r.updated_at||"",
+status:calcStatus(r)
+}
 }
 function relationFactors(r){
- return{trust:N(r.trust),tension:N(r.tension),trade:N(r.trade),military_cooperation:N(r.military_cooperation),economic_dependency:N(r.economic_dependency),shared_interests:N(r.shared_interests),influence_a:N(r.influence_a),influence_b:N(r.influence_b),history:N(r.history)}
+return{
+trust:clamp(N(r.trust)),
+tension:clamp(N(r.tension)),
+influence_a:clamp(N(r.influence_a)),
+influence_b:clamp(N(r.influence_b)),
+trade:clamp(N(r.trade)),
+military_cooperation:clamp(N(r.military_cooperation)),
+economic_dependency:clamp(N(r.economic_dependency)),
+shared_interests:clamp(N(r.shared_interests)),
+public_opinion:clamp(N(r.public_opinion)),
+history:clamp(N(r.history))
+}
 }
 async function relationList(r,e){
- const p=await player(r,e);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const u=new URL(r.url),q=u.searchParams,target=N(q.get("country_id"));
- const d=DB(e);
- if(target){
-  const a=N(p.country_id);
-  if(!a)return J({success:false,error:"country_not_selected"},400);
-  const x=await relation(e,a,target);
-  return J({success:true,relation:relationView(x,a,target),factors:relationFactors(x),calculated_status:calcStatus(x),country:await country(e,target)});
- }
- const x=await d.prepare(`SELECT d.*,a.name country_a_name,a.code country_a_code,a.flag country_a_flag,b.name country_b_name,b.code country_b_code,b.flag country_b_flag FROM tw_diplomacy d LEFT JOIN countries a ON a.id=d.country_a_id LEFT JOIN countries b ON b.id=d.country_b_id WHERE d.country_a_id=? OR d.country_b_id=? ORDER BY d.tension DESC,d.updated_at DESC LIMIT 100`).bind(N(p.country_id),N(p.country_id)).all();
- return J({success:true,relations:(x.results||[]).map(v=>({...v,calculated_status:calcStatus(v)}))});
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const rows=await DB(e).prepare(`SELECT d.*,a.name country_a_name,b.name country_b_name FROM tw_diplomacy d LEFT JOIN countries a ON a.id=d.country_a_id LEFT JOIN countries b ON b.id=d.country_b_id WHERE d.country_a_id=? OR d.country_b_id=? ORDER BY d.tension DESC,d.updated_at DESC`).bind(N(p.country_id),N(p.country_id)).all();
+return J({success:true,relations:(rows.results||[]).map(x=>({...relationView(x,p.country_id),country_a_name:x.country_a_name||"",country_b_name:x.country_b_name||""}))})
 }
 async function relationAction(r,e){
 const p=await player(r,e);
 if(!p)return J({success:false,error:"unauthorized"},401);
-const a=N(p.country_id),bdy=await B(r),b=N(bdy.target_country_id||bdy.country_id);
+await schema(e);
+const body=await B(r);
+const a=N(p.country_id),b=N(body.target_country_id||body.country_id);
 if(!a||!b||a===b)return J({success:false,error:"invalid_countries"},400);
 if(!await country(e,b))return J({success:false,error:"country_not_found"},404);
-const action=U(bdy.action);
+const action=U(body.action);
 const valid=["TRADE","DIPLOMATIC_GESTURE","MEDIATION","MILITARY_COOPERATION","ECONOMIC_PARTNERSHIP","PUBLIC_SUPPORT","PRESSURE","THREAT","DEESCALATE","BUILD_INFLUENCE"];
 if(!valid.includes(action))return J({success:false,error:"invalid_action"},400);
 const d=DB(e),rel=await relation(e,a,b),direct=N(rel.country_a_id)===a;
@@ -111,277 +214,308 @@ if(action==="PRESSURE"){trust=-4;tension=8;influence=5}
 if(action==="THREAT"){trust=-8;tension=15;influence=3}
 if(action==="DEESCALATE"){trust=3;tension=-12}
 if(action==="BUILD_INFLUENCE"){influence=10}
-const nv={trust:clamp(N(rel.trust)+trust),tension:clamp(N(rel.tension)+tension),trade:clamp(N(rel.trade)+trade),military_cooperation:clamp(N(rel.military_cooperation)+mil),economic_dependency:clamp(N(rel.economic_dependency)+dep),shared_interests:clamp(N(rel.shared_interests)+shared),influence:clamp((direct?N(rel.influence_a):N(rel.influence_b))+influence)};
+const nv={
+trust:clamp(N(rel.trust)+trust),
+tension:clamp(N(rel.tension)+tension),
+trade:clamp(N(rel.trade)+trade),
+military_cooperation:clamp(N(rel.military_cooperation)+mil),
+economic_dependency:clamp(N(rel.economic_dependency)+dep),
+shared_interests:clamp(N(rel.shared_interests)+shared),
+influence:clamp((direct?N(rel.influence_a):N(rel.influence_b))+influence)
+};
 const now=NOW();
-const sets=direct?`trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_a=?,last_action=?,updated_at=?`:`trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_b=?,last_action=?,updated_at=?`;
+const sets=direct?"trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_a=?,last_action=?,updated_at=?":"trust=?,tension=?,trade=?,military_cooperation=?,economic_dependency=?,shared_interests=?,influence_b=?,last_action=?,updated_at=?";
 const vals=[nv.trust,nv.tension,nv.trade,nv.military_cooperation,nv.economic_dependency,nv.shared_interests,nv.influence,action,now,N(rel.id)];
 await d.prepare(`UPDATE tw_diplomacy SET ${sets} WHERE id=?`).bind(...vals).run();
 const nr=await relation(e,a,b);
-return J({success:true,action,relation:relationView(nr,a,b),calculated_status:calcStatus(nr)});
+return J({success:true,action,relation:relationView(nr,a),calculated_status:calcStatus(nr)})
 }
 async function createPlay(r,e){
- const p=await player(r,e);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const b=await B(r),a=N(p.country_id),target=N(b.target_country_id);
- if(!a||!target||a===target)return J({success:false,error:"invalid_target"},400);
- const c=await country(e,target);
- if(!c)return J({success:false,error:"target_country_not_found"},404);
- const d=DB(e),rel=await relation(e,a,target);
- const existing=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE status='ACTIVE' AND ((initiator_country_id=? AND target_country_id=?) OR (initiator_country_id=? AND target_country_id=?)) LIMIT 1`).bind(a,target,target,a).first();
- if(existing)return J({success:false,error:"existing_diplomatic_play",play_id:N(existing.id)},409);
- const crisisId=N(b.crisis_id)||null;
- if(crisisId){
-  const cr=await d.prepare(`SELECT * FROM tw_crises WHERE id=? LIMIT 1`).bind(crisisId).first();
-  if(!cr)return J({success:false,error:"crisis_not_found"},404);
-  if(N(cr.initiator_country_id)!==a)return J({success:false,error:"crisis_owner_required"},403);
- }
- const tension=clamp(N(rel.tension)+N(b.tension_delta),0,100);
- const interest=clamp(Math.round((N(rel.trade)+N(rel.economic_dependency)+N(rel.shared_interests)+N(rel.influence_a)+N(rel.influence_b))/5),0,100);
- const warSupport=clamp(Math.round(tension*.45+(100-N(rel.trust))*.25));
- const peaceSupport=clamp(100-warSupport);
- const days=Math.max(1,Math.min(14,N(b.deadline_days)||5));
- const now=NOW(),dl=new Date(Date.now()+days*86400000).toISOString();
- const x=await d.prepare(`INSERT INTO tw_diplomatic_plays(crisis_id,initiator_country_id,target_country_id,status,phase,tension,war_support,peace_support,international_interest,deadline_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crisisId,a,target,"ACTIVE","OPENING",tension,warSupport,peaceSupport,interest,dl,now,now).run();
- const id=N(x.meta?.last_row_id||x.lastRowId);
- await d.prepare(`INSERT OR IGNORE INTO tw_diplomatic_support(play_id,country_id,side,support,interest,reason,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`).bind(id,a,"INITIATOR",100,100,"initiating_country","ACTIVE",now,now).run();
- await d.prepare(`INSERT OR IGNORE INTO tw_diplomatic_support(play_id,country_id,side,support,interest,reason,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`).bind(id,target,"TARGET",0,100,"target_country","ACTIVE",now,now).run();
- if(crisisId)try{await d.prepare(`UPDATE tw_crises SET status='DIPLOMATIC_PLAY',updated_at=? WHERE id=?`).bind(now,crisisId).run()}catch{}
- await dpEvent(e,id,crisisId,a,"PLAY_CREATED",{target_country_id:target,tension,war_support:warSupport,peace_support:peaceSupport});
- return J({success:true,play:await getPlay(e,id)});
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const b=await B(r),a=N(p.country_id),target=N(b.target_country_id||b.country_id);
+if(!a||!target||a===target)return J({success:false,error:"invalid_countries"},400);
+if(!await country(e,target))return J({success:false,error:"country_not_found"},404);
+const rel=await relation(e,a,target);
+if(N(rel.tension)<25&&U(b.force)!=="TRUE")return J({success:false,error:"tension_too_low",tension:N(rel.tension),required:25},400);
+const deadline=new Date(Date.now()+Number(b.duration_hours||72)*3600000).toISOString();
+const now=NOW();
+const crisisId=N(b.crisis_id)||null;
+const demands=typeof b.demands==="string"?b.demands:JSON.stringify(b.demands||[]);
+const concessions=typeof b.concessions==="string"?b.concessions:JSON.stringify(b.concessions||[]);
+const x=await DB(e).prepare(`INSERT INTO tw_diplomatic_plays(crisis_id,initiator_country_id,target_country_id,status,demands,concessions,war_support,peace_support,international_interest,escalation,deadline,outcome,war_authorized,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crisisId,a,target,"OPEN",demands,concessions,Math.max(10,N(b.war_support)||10),50,0,N(rel.tension),deadline,"",0,now,now).run();
+const id=x.meta?.last_row_id||x.last_row_id||0;
+await DB(e).prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),a,"PLAY_CREATED","بازی دیپلماتیک آغاز شد",`کشور ${a} یک بازی دیپلماتیک علیه کشور ${target} آغاز کرد.`,now).run();
+await recalcPlay(e,id);
+return J({success:true,play:await getPlayObject(e,id)})
 }
-async function getPlay(e,id){
- const d=DB(e);
- const x=await d.prepare(`SELECT p.*,a.name initiator_name,a.code initiator_code,a.flag initiator_flag,t.name target_name,t.code target_code,t.flag target_flag FROM tw_diplomatic_plays p LEFT JOIN countries a ON a.id=p.initiator_country_id LEFT JOIN countries t ON t.id=p.target_country_id WHERE p.id=? LIMIT 1`).bind(N(id)).first();
- if(!x)return null;
- const [s,dmd,o,ac,ev]=await Promise.all([
-  d.prepare(`SELECT s.*,c.name country_name,c.code country_code,c.flag country_flag FROM tw_diplomatic_support s LEFT JOIN countries c ON c.id=s.country_id WHERE s.play_id=? ORDER BY s.support DESC`).bind(N(id)).all(),
-  d.prepare(`SELECT * FROM tw_diplomatic_demands WHERE play_id=? ORDER BY id`).bind(N(id)).all(),
-  d.prepare(`SELECT o.*,a.name from_country_name,t.name to_country_name FROM tw_diplomatic_offers o LEFT JOIN countries a ON a.id=o.from_country_id LEFT JOIN countries t ON t.id=o.to_country_id WHERE o.play_id=? ORDER BY o.id DESC`).bind(N(id)).all(),
-  d.prepare(`SELECT * FROM tw_diplomatic_actions WHERE play_id=? ORDER BY id DESC LIMIT 50`).bind(N(id)).all(),
-  d.prepare(`SELECT * FROM tw_diplomatic_events WHERE play_id=? ORDER BY id DESC LIMIT 50`).bind(N(id)).all()
- ]);
- return{...x,support:(s.results||[]),demands:(dmd.results||[]),offers:(o.results||[]),actions:(ac.results||[]),events:(ev.results||[])};
+async function getPlayObject(e,id){
+const d=DB(e);
+const pl=await d.prepare(`SELECT p.*,a.name initiator_name,b.name target_name FROM tw_diplomatic_plays p LEFT JOIN countries a ON a.id=p.initiator_country_id LEFT JOIN countries b ON b.id=p.target_country_id WHERE p.id=?`).bind(N(id)).first();
+if(!pl)return null;
+const [support,demands,offers,actions,events]=await Promise.all([
+d.prepare("SELECT s.*,c.name country_name FROM tw_diplomatic_support s LEFT JOIN countries c ON c.id=s.country_id WHERE s.play_id=? ORDER BY s.support DESC").bind(N(id)).all(),
+d.prepare("SELECT * FROM tw_diplomatic_demands WHERE play_id=? ORDER BY id DESC").bind(N(id)).all(),
+d.prepare("SELECT * FROM tw_diplomatic_offers WHERE play_id=? ORDER BY id DESC").bind(N(id)).all(),
+d.prepare("SELECT * FROM tw_diplomatic_actions WHERE play_id=? ORDER BY id DESC").bind(N(id)).all(),
+d.prepare("SELECT * FROM tw_diplomatic_events WHERE play_id=? ORDER BY id DESC LIMIT 50").bind(N(id)).all()
+]);
+return{...pl,id:N(pl.id),crisis_id:N(pl.crisis_id),initiator_country_id:N(pl.initiator_country_id),target_country_id:N(pl.target_country_id),war_support:N(pl.war_support),peace_support:N(pl.peace_support),international_interest:N(pl.international_interest),escalation:N(pl.escalation),war_authorized:N(pl.war_authorized),support:support.results||[],demands:demands.results||[],offers:offers.results||[],actions:actions.results||[],events:events.results||[]}
+}
+async function getPlay(r,e,id){
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const x=await getPlayObject(e,id);
+if(!x)return J({success:false,error:"play_not_found"},404);
+return J({success:true,play:x})
 }
 async function support(r,e,id){
- const p=await player(r,e);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const pl=await getPlay(e,id);
- if(!pl)return J({success:false,error:"play_not_found"},404);
- if(U(pl.status)!=="ACTIVE")return J({success:false,error:"play_not_active"},400);
- const b=await B(r),side=["INITIATOR","TARGET","NEUTRAL"].includes(U(b.side))?U(b.side):"NEUTRAL";
- const value=clamp(b.support,0,100),interest=clamp(b.interest||50,0,100),reason=S(b.reason||"").slice(0,500),now=NOW(),d=DB(e);
- await d.prepare(`INSERT INTO tw_diplomatic_support(play_id,country_id,side,support,interest,reason,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(play_id,country_id) DO UPDATE SET side=excluded.side,support=excluded.support,interest=excluded.interest,reason=excluded.reason,updated_at=excluded.updated_at`).bind(N(id),N(p.country_id),side,value,interest,reason,"ACTIVE",now,now).run();
- await d.prepare(`INSERT INTO tw_diplomatic_actions(play_id,country_id,action,target_country_id,side,value,message,created_at) VALUES(?,?,?,?,?,?,?,?)`).bind(N(id),N(p.country_id),"SUPPORT",null,side,value,reason,now).run();
- await recalcPlay(e,id);
- await dpEvent(e,id,pl.crisis_id,N(p.country_id),"SUPPORT_CHANGED",{side,support:value,interest});
- return J({success:true,play:await getPlay(e,id)});
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const b=await B(r),d=DB(e),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return J({success:false,error:"play_not_found"},404);
+if(U(pl.status)!=="OPEN")return J({success:false,error:"play_closed"},400);
+const side=U(b.side||"NEUTRAL");
+if(!["INITIATOR","TARGET","NEUTRAL"].includes(side))return J({success:false,error:"invalid_side"},400);
+const val=clamp(b.support??b.value??50);
+const interest=clamp(b.interest??50);
+const old=await d.prepare("SELECT id FROM tw_diplomatic_support WHERE play_id=? AND country_id=?").bind(N(id),N(p.country_id)).first();
+if(old)await d.prepare("UPDATE tw_diplomatic_support SET side=?,support=?,interest=?,updated_at=? WHERE id=?").bind(side,val,interest,NOW(),N(old.id)).run();
+else await d.prepare("INSERT INTO tw_diplomatic_support(play_id,country_id,side,support,interest,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").bind(N(id),N(p.country_id),side,val,interest,NOW(),NOW()).run();
+await recalcPlay(e,id);
+return J({success:true,play:await getPlayObject(e,id)})
 }
 async function addDemand(r,e,id){
- const p=await player(r,e);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const pl=await getPlay(e,id);
- if(!pl)return J({success:false,error:"play_not_found"},404);
- if(N(p.country_id)!==N(pl.initiator_country_id))return J({success:false,error:"initiator_required"},403);
- const b=await B(r),title=S(b.title||b.demand).slice(0,200);
- if(!title)return J({success:false,error:"missing_demand"},400);
- const now=NOW(),d=DB(e);
- const x=await d.prepare(`INSERT INTO tw_diplomatic_demands(play_id,country_id,type,title,description,value,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`).bind(N(id),N(p.country_id),U(b.type||"POLITICAL"),title,S(b.description||"").slice(0,2000),N(b.value),"OPEN",now,now).run();
- await dpEvent(e,id,pl.crisis_id,N(p.country_id),"DEMAND_ADDED",{demand_id:N(x.meta?.last_row_id||x.lastRowId),title});
- return J({success:true,play:await getPlay(e,id)});
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const d=DB(e),b=await B(r),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return J({success:false,error:"play_not_found"},404);
+if(N(p.country_id)!==N(pl.initiator_country_id))return J({success:false,error:"not_initiator"},403);
+const type=U(b.demand_type||b.type||"GENERAL");
+const title=String(b.title||b.name||"درخواست دیپلماتیک");
+const description=String(b.description||b.content||"");
+const value=N(b.value);
+const x=await d.prepare("INSERT INTO tw_diplomatic_demands(play_id,country_id,target_country_id,demand_type,title,description,value,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(N(id),N(p.country_id),N(pl.target_country_id),type,title,description,value,"OPEN",NOW()).run();
+return J({success:true,demand_id:x.meta?.last_row_id||x.last_row_id||0})
 }
 async function offer(r,e,id){
- const p=await player(r,e);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const pl=await getPlay(e,id);
- if(!pl)return J({success:false,error:"play_not_found"},404);
- if(U(pl.status)!=="ACTIVE")return J({success:false,error:"play_not_active"},400);
- const b=await B(r),to=N(b.to_country_id||b.target_country_id);
- if(!to)return J({success:false,error:"missing_recipient"},400);
- const title=S(b.title||"پیشنهاد دیپلماتیک").slice(0,200),type=U(b.offer_type||"CONCESSION");
- const now=NOW(),d=DB(e);
- const x=await d.prepare(`INSERT INTO tw_diplomatic_offers(play_id,from_country_id,to_country_id,offer_type,title,description,value,status,parent_offer_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).bind(N(id),N(p.country_id),to,type,title,S(b.description||"").slice(0,3000),N(b.value),"PENDING",N(b.parent_offer_id)||null,now,now).run();
- await dpEvent(e,id,pl.crisis_id,N(p.country_id),"OFFER_SENT",{offer_id:N(x.meta?.last_row_id||x.lastRowId),to_country_id:to,title,type});
- return J({success:true,play:await getPlay(e,id)});
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const d=DB(e),b=await B(r),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return J({success:false,error:"play_not_found"},404);
+const allowed=N(p.country_id)===N(pl.initiator_country_id)||N(p.country_id)===N(pl.target_country_id);
+if(!allowed)return J({success:false,error:"not_participant"},403);
+const x=await d.prepare("INSERT INTO tw_diplomatic_offers(play_id,country_id,target_country_id,offer_type,title,description,value,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(N(id),N(p.country_id),N(p.country_id)===N(pl.initiator_country_id)?N(pl.target_country_id):N(pl.initiator_country_id),U(b.offer_type||b.type||"GENERAL"),String(b.title||"پیشنهاد مذاکره"),String(b.description||b.content||""),N(b.value),"OPEN",NOW()).run();
+return J({success:true,offer_id:x.meta?.last_row_id||x.last_row_id||0})
+                             }
+async function offerResponse(r,e,id,oid){
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const d=DB(e),b=await B(r);
+const pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return J({success:false,error:"play_not_found"},404);
+const o=await d.prepare("SELECT * FROM tw_diplomatic_offers WHERE id=? AND play_id=?").bind(N(oid),N(id)).first();
+if(!o)return J({success:false,error:"offer_not_found"},404);
+if(N(p.country_id)!==N(o.target_country_id))return J({success:false,error:"not_offer_target"},403);
+const response=U(b.response||b.status);
+if(!["ACCEPT","REJECT","PARTIAL","COUNTER"].includes(response))return J({success:false,error:"invalid_response"},400);
+const now=NOW();
+await d.prepare("UPDATE tw_diplomatic_offers SET status=?,responded_at=? WHERE id=?").bind(response,now,N(oid)).run();
+await d.prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(p.country_id),"OFFER_RESPONSE","پاسخ به پیشنهاد",`پیشنهاد #${oid} با وضعیت ${response} پاسخ داده شد.`,now).run();
+if(response==="ACCEPT"){
+await d.prepare("UPDATE tw_diplomatic_plays SET peace_support=?,escalation=?,updated_at=? WHERE id=?").bind(clamp(N(pl.peace_support)+10),clamp(N(pl.escalation)-10),now,N(id)).run();
+}else if(response==="REJECT"){
+await d.prepare("UPDATE tw_diplomatic_plays SET war_support=?,escalation=?,updated_at=? WHERE id=?").bind(clamp(N(pl.war_support)+5),clamp(N(pl.escalation)+5),now,N(id)).run();
+}else if(response==="PARTIAL"){
+await d.prepare("UPDATE tw_diplomatic_plays SET peace_support=?,war_support=?,escalation=?,updated_at=? WHERE id=?").bind(clamp(N(pl.peace_support)+5),clamp(N(pl.war_support)-2),clamp(N(pl.escalation)-3),now,N(id)).run();
+}else{
+await d.prepare("UPDATE tw_diplomatic_plays SET escalation=?,updated_at=? WHERE id=?").bind(clamp(N(pl.escalation)+3),now,N(id)).run();
 }
-async function offerResponse(r,e,id,offerId){
- const p=await player(r,e),b=await B(r);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const response=U(b.response);
- if(!["ACCEPT","REJECT","COUNTER"].includes(response))return J({success:false,error:"invalid_offer_response"},400);
- const d=DB(e),o=await d.prepare(`SELECT * FROM tw_diplomatic_offers WHERE id=? AND play_id=? LIMIT 1`).bind(N(offerId),N(id)).first();
- if(!o)return J({success:false,error:"offer_not_found"},404);
- if(N(o.to_country_id)!==N(p.country_id))return J({success:false,error:"recipient_required"},403);
- const now=NOW();
- await d.prepare(`UPDATE tw_diplomatic_offers SET status=?,updated_at=? WHERE id=?`).bind(response,now,N(offerId)).run();
- const pl=await getPlay(e,id);
- if(response==="ACCEPT"){
-  await d.prepare(`UPDATE tw_diplomatic_plays SET tension=MAX(0,tension-15),peace_support=MIN(100,peace_support+15),war_support=MAX(0,war_support-15),updated_at=? WHERE id=?`).bind(now,N(id)).run();
-  if(N((await getPlay(e,id))?.tension)<20)await resolvePlay(e,id,"AGREEMENT");
- }
- if(response==="REJECT")await d.prepare(`UPDATE tw_diplomatic_plays SET tension=MIN(100,tension+8),war_support=MIN(100,war_support+5),updated_at=? WHERE id=?`).bind(now,N(id)).run();
- await dpEvent(e,id,pl.crisis_id,N(p.country_id),"OFFER_RESPONSE",{offer_id:N(offerId),response});
- return J({success:true,play:await getPlay(e,id)});
+return J({success:true,response,offer:await d.prepare("SELECT * FROM tw_diplomatic_offers WHERE id=?").bind(N(oid)).first(),play:await getPlayObject(e,id)})
 }
 async function action(r,e,id){
- const p=await player(r,e);
- if(!p)return J({success:false,error:"unauthorized"},401);
- const pl=await getPlay(e,id);
- if(!pl)return J({success:false,error:"play_not_found"},404);
- if(U(pl.status)!=="ACTIVE")return J({success:false,error:"play_not_active"},400);
- const b=await B(r),a=U(b.action);
- const valid=["NEGOTIATE","CONCEDE","PRESSURE","MEDIATE","ESCALATE","DEESCALATE","PUBLIC_CAMPAIGN","SECURITY_GUARANTEE","ECONOMIC_PRESSURE"];
- if(!valid.includes(a))return J({success:false,error:"invalid_action"},400);
- const d=DB(e),now=NOW();
- let tension=0,war=0,peace=0;
- if(a==="NEGOTIATE"){tension=-8;peace=10}
- if(a==="CONCEDE"){tension=-15;war=-10;peace=15}
- if(a==="PRESSURE"){tension=8;war=4}
- if(a==="MEDIATE"){tension=-10;peace=12}
- if(a==="ESCALATE"){tension=15;war=12;peace=-8}
- if(a==="DEESCALATE"){tension=-12;war=-8;peace=10}
- if(a==="PUBLIC_CAMPAIGN"){war=8;peace=-4}
- if(a==="SECURITY_GUARANTEE"){tension=-5;peace=7}
- if(a==="ECONOMIC_PRESSURE"){tension=10;war=5}
- const nt=clamp(N(pl.tension)+tension),nw=clamp(N(pl.war_support)+war),np=clamp(N(pl.peace_support)+peace);
- await d.prepare(`UPDATE tw_diplomatic_plays SET tension=?,war_support=?,peace_support=?,updated_at=? WHERE id=?`).bind(nt,nw,np,now,N(id)).run();
- await d.prepare(`INSERT INTO tw_diplomatic_actions(play_id,country_id,action,target_country_id,side,value,message,created_at)).bind(N(id),N(p.country_id),a,null,S(b.side||""),Math.abs(tension),S(b.message||"").slice(0,1000),now).run();
-await dpEvent(e,id,pl.crisis_id,N(p.country_id),a,{tension_delta:tension,war_delta:war,peace_delta:peace});
-if(nt<=10&&np>=75)return resolvePlay(e,id,"AGREEMENT");
-if(nt>=90&&nw>=75)return authorizeWar(e,id);
-return J({success:true,play:await getPlay(e,id)});
-}
-async function recalcPlay(e,id){
-const d=DB(e);
-const pl=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE id=?`).bind(N(id)).first();
-if(!pl)return;
-const x=await d.prepare(`SELECT * FROM tw_diplomatic_support WHERE play_id=?`).bind(N(id)).all();
-let ai=0,at=0,interest=0;
-for(const s of x.results||[]){
-interest+=N(s.interest);
-if(U(s.side)==="INITIATOR")ai+=N(s.support);
-if(U(s.side)==="TARGET")at+=N(s.support);
-}
-const balance=clamp(50+(ai-at)*.25);
-const international=clamp(Math.round(interest/Math.max(1,(x.results||[]).length)));
-const warSupport=clamp(N(pl.war_support)+(balance-50)*.15);
-const peaceSupport=clamp(N(pl.peace_support)+(50-balance)*.15);
-await d.prepare(`UPDATE tw_diplomatic_plays SET war_support=?,peace_support=?,international_interest=?,updated_at=? WHERE id=?`).bind(warSupport,peaceSupport,international,NOW(),N(id)).run();
-}
-async function resolvePlay(e,id,resolution){
-const d=DB(e),pl=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE id=?`).bind(N(id)).first();
-if(!pl)return null;
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const d=DB(e),b=await B(r),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return J({success:false,error:"play_not_found"},404);
+const actionType=U(b.action||b.type);
+const valid=["NEGOTIATE","CONCEDE","PRESSURE","MEDIATE","ESCALATE","DEESCALATE","PUBLIC_CAMPAIGN","SECURITY_GUARANTEE","ECONOMIC_PRESSURE"];
+if(!valid.includes(actionType))return J({success:false,error:"invalid_action"},400);
+const part=N(p.country_id)===N(pl.initiator_country_id)||N(p.country_id)===N(pl.target_country_id);
+if(!part)return J({success:false,error:"not_participant"},403);
+let war=0,peace=0,esc=0;
+if(actionType==="NEGOTIATE"){peace=5;esc=-4}
+if(actionType==="CONCEDE"){peace=8;war=-3;esc=-7}
+if(actionType==="PRESSURE"){war=5;esc=6}
+if(actionType==="MEDIATE"){peace=7;esc=-8}
+if(actionType==="ESCALATE"){war=8;esc=10}
+if(actionType==="DEESCALATE"){peace=6;esc=-10}
+if(actionType==="PUBLIC_CAMPAIGN"){war=4;esc=4}
+if(actionType==="SECURITY_GUARANTEE"){peace=3;esc=-2}
+if(actionType==="ECONOMIC_PRESSURE"){war=5;esc=7}
 const now=NOW();
-await d.prepare(`UPDATE tw_diplomatic_plays SET status='RESOLVED',phase='RESOLUTION',resolution=?,updated_at=? WHERE id=?`).bind(resolution,now,N(id)).run();
-if(N(pl.crisis_id))try{await d.prepare(`UPDATE tw_crises SET status='RESOLVED',resolution=?,resolved_at=?,updated_at=? WHERE id=?`).bind(resolution,now,now,N(pl.crisis_id)).run()}catch{}
-await dpEvent(e,id,pl.crisis_id,N(pl.initiator_country_id),"RESOLVED",{resolution});
-return getPlay(e,id);
-}
-async function authorizeWar(e,id){
-const d=DB(e),pl=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE id=?`).bind(N(id)).first();
-if(!pl)return null;
-if(U(pl.status)!=="ACTIVE")return getPlay(e,id);
-const now=NOW();
-await d.prepare(`UPDATE tw_diplomatic_plays SET phase='WAR_AUTHORIZED',war_authorized=1,war_support=100,status='WAR_AUTHORIZED',updated_at=? WHERE id=?`).bind(now,N(id)).run();
-if(N(pl.crisis_id))try{await d.prepare(`UPDATE tw_crises SET status='WAR_AUTHORIZED',updated_at=? WHERE id=?`).bind(now,N(pl.crisis_id)).run()}catch{}
-await dpEvent(e,id,pl.crisis_id,N(pl.initiator_country_id),"WAR_AUTHORIZED",{target_country_id:N(pl.target_country_id)});
-return getPlay(e,id);
+await d.prepare("INSERT INTO tw_diplomatic_actions(play_id,country_id,action,value,created_at) VALUES(?,?,?,?,?)").bind(N(id),N(p.country_id),actionType,N(b.value)||1,now).run();
+await d.prepare("UPDATE tw_diplomatic_plays SET war_support=?,peace_support=?,escalation=?,updated_at=? WHERE id=?").bind(clamp(N(pl.war_support)+war),clamp(N(pl.peace_support)+peace),clamp(N(pl.escalation)+esc),now,N(id)).run();
+await d.prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(p.country_id),"ACTION","اقدام دیپلماتیک",`اقدام ${actionType} در بازی دیپلماتیک انجام شد.`,now).run();
+await recalcPlay(e,id);
+return J({success:true,action:actionType,play:await getPlayObject(e,id)})
 }
 async function mediate(r,e,id){
 const p=await player(r,e);
 if(!p)return J({success:false,error:"unauthorized"},401);
-const pl=await getPlay(e,id);
+await schema(e);
+const d=DB(e),b=await B(r),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
 if(!pl)return J({success:false,error:"play_not_found"},404);
-if(U(pl.status)!=="ACTIVE")return J({success:false,error:"play_not_active"},400);
-if(N(p.country_id)===N(pl.initiator_country_id)||N(p.country_id)===N(pl.target_country_id))return J({success:false,error:"third_country_required"},403);
-const d=DB(e),now=NOW();
-await d.prepare(`INSERT OR REPLACE INTO tw_diplomatic_support(play_id,country_id,side,support,interest,reason,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`).bind(N(id),N(p.country_id),"MEDIATOR",50,80,"mediation","ACTIVE",now,now).run();
-await d.prepare(`UPDATE tw_diplomatic_plays SET tension=MAX(0,tension-12),peace_support=MIN(100,peace_support+12),updated_at=? WHERE id=?`).bind(now,N(id)).run();
-await d.prepare(`INSERT INTO tw_diplomatic_actions(play_id,country_id,action,target_country_id,side,value,message,created_at) VALUES(?,?,?,?,?,?,?,?)`).bind(N(id),N(p.country_id),"MEDIATE",null,"MEDIATOR",12,"پیشنهاد میانجی‌گری",now).run();
-await dpEvent(e,id,pl.crisis_id,N(p.country_id),"MEDIATION",{});
-return J({success:true,play:await getPlay(e,id)});
+if(N(p.country_id)===N(pl.initiator_country_id)||N(p.country_id)===N(pl.target_country_id))return J({success:false,error:"participant_cannot_mediate"},403);
+const now=NOW();
+await d.prepare("INSERT INTO tw_diplomatic_support(play_id,country_id,side,support,interest,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").bind(N(id),N(p.country_id),"NEUTRAL",0,70,now,now).run();
+await d.prepare("INSERT INTO tw_diplomatic_actions(play_id,country_id,action,value,created_at) VALUES(?,?,?,?,?)").bind(N(id),N(p.country_id),"MEDIATE",10,now).run();
+await d.prepare("UPDATE tw_diplomatic_plays SET peace_support=?,escalation=?,updated_at=? WHERE id=?").bind(clamp(N(pl.peace_support)+8),clamp(N(pl.escalation)-8),now,N(id)).run();
+await d.prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(p.country_id),"MEDIATION","میانجی‌گری بین‌المللی","یک کشور ثالث برای کاهش تنش وارد روند میانجی‌گری شد.",now).run();
+await recalcPlay(e,id);
+return J({success:true,play:await getPlayObject(e,id)})
 }
-async function dpEvent(e,id,crisisId,countryId,type,data={}){
-try{await DB(e).prepare(`INSERT INTO tw_diplomatic_events(play_id,crisis_id,country_id,type,data,created_at) VALUES(?,?,?,?,?,?)`).bind(N(id),N(crisisId)||null,N(countryId)||null,S(type),JSON.stringify(data),NOW()).run()}catch{}
-try{
-const m=await import("./news.js");
-if(typeof m.newsFromEvent==="function")await m.newsFromEvent(e,{type:`DIPLOMACY_${U(type)}`,play_id:N(id),crisis_id:N(crisisId),country_id:N(countryId),data});
-}catch(err){console.log("DIPLOMACY_NEWS",err?.message||err)}
+async function recalcPlay(e,id){
+const d=DB(e);
+const pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return null;
+const rows=await d.prepare("SELECT * FROM tw_diplomatic_support WHERE play_id=?").bind(N(id)).all();
+let ai=0,at=0,interest=0,count=0;
+for(const s of rows.results||[]){
+const side=U(s.side);
+if(side==="INITIATOR")ai+=N(s.support);
+if(side==="TARGET")at+=N(s.support);
+interest+=N(s.interest);
+count++;
 }
-async function getOne(r,e,id){
+const balance=clamp(50+(ai-at)*.25);
+const international=clamp(count?Math.round(interest/count):0);
+const warSupport=clamp(N(pl.war_support)+(balance-50)*.05);
+const peaceSupport=clamp(N(pl.peace_support)+(50-balance)*.05);
+await d.prepare("UPDATE tw_diplomatic_plays SET war_support=?,peace_support=?,international_interest=?,updated_at=? WHERE id=?").bind(warSupport,peaceSupport,international,NOW(),N(id)).run();
+return{balance,international,war_support:warSupport,peace_support:peaceSupport}
+}
+async function resolvePlay(r,e,id){
 const p=await player(r,e);
 if(!p)return J({success:false,error:"unauthorized"},401);
-const x=await getPlay(e,id);
-return x?J({success:true,play:x}):J({success:false,error:"play_not_found"},404);
+await schema(e);
+const d=DB(e),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return J({success:false,error:"play_not_found"},404);
+const allowed=N(p.country_id)===N(pl.initiator_country_id)||N(p.country_id)===N(pl.target_country_id);
+if(!allowed)return J({success:false,error:"not_participant"},403);
+if(U(pl.status)!=="OPEN")return J({success:false,error:"play_closed"},400);
+let outcome="FROZEN_CRISIS";
+if(N(pl.peace_support)>=65&&N(pl.peace_support)>N(pl.war_support))outcome="AGREEMENT";
+else if(N(pl.war_support)>=70&&N(pl.war_support)>N(pl.peace_support))outcome="WAR";
+const status=outcome==="WAR"?"WAR_AUTHORIZED":"RESOLVED";
+const authorized=outcome==="WAR"?1:0;
+const now=NOW();
+await d.prepare("UPDATE tw_diplomatic_plays SET status=?,outcome=?,war_authorized=?,updated_at=? WHERE id=?").bind(status,outcome,authorized,now,N(id)).run();
+await d.prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(p.country_id),"RESOLVED","نتیجه بازی دیپلماتیک",`نتیجه نهایی: ${outcome}`,now).run();
+return J({success:true,outcome,war_authorized:authorized,play:await getPlayObject(e,id)})
+}
+async function authorizeWar(r,e,id){
+const p=await player(r,e);
+if(!p)return J({success:false,error:"unauthorized"},401);
+await schema(e);
+const d=DB(e),pl=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE id=?").bind(N(id)).first();
+if(!pl)return J({success:false,error:"play_not_found"},404);
+if(N(p.country_id)!==N(pl.initiator_country_id))return J({success:false,error:"not_initiator"},403);
+if(N(pl.war_support)<60||N(pl.escalation)<50)return J({success:false,error:"war_not_authorized",war_support:N(pl.war_support),escalation:N(pl.escalation)},400);
+const now=NOW();
+await d.prepare("UPDATE tw_diplomatic_plays SET status='WAR_AUTHORIZED',war_authorized=1,updated_at=? WHERE id=?").bind(now,N(id)).run();
+await d.prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(p.country_id),"WAR_AUTHORIZED","جنگ مجاز شد","بازی دیپلماتیک به مرحله مجوز جنگ رسید.",now).run();
+return J({success:true,war_authorized:1,play:await getPlayObject(e,id)})
+}
+async function dpEvent(e,id,type,countryId,title,content){
+await schema(e);
+await DB(e).prepare("INSERT INTO tw_diplomatic_events(play_id,country_id,type,title,content,created_at) VALUES(?,?,?,?,?,?)").bind(N(id),N(countryId)||null,U(type||"EVENT"),title||"رویداد دیپلماتیک",content||"",NOW()).run();
 }
 async function listPlays(r,e){
 const p=await player(r,e);
 if(!p)return J({success:false,error:"unauthorized"},401);
-const u=new URL(r.url),q=u.searchParams,c=N(q.get("country_id")),status=U(q.get("status")||"");
-let sql=`SELECT p.*,a.name initiator_name,a.code initiator_code,a.flag initiator_flag,t.name target_name,t.code target_code,t.flag target_flag FROM tw_diplomatic_plays p LEFT JOIN countries a ON a.id=p.initiator_country_id LEFT JOIN countries t ON t.id=p.target_country_id WHERE 1=1`,args=[];
-if(c){sql+=` AND (p.initiator_country_id=? OR p.target_country_id=?)`;args.push(c,c)}else{sql+=` AND (p.initiator_country_id=? OR p.target_country_id=?)`;args.push(N(p.country_id),N(p.country_id))}
-if(status){sql+=` AND p.status=?`;args.push(status)}
-sql+=` ORDER BY p.id DESC LIMIT 100`;
-const x=await DB(e).prepare(sql).bind(...args).all();
-return J({success:true,plays:x.results||[]});
+await schema(e);
+const d=DB(e),rows=await d.prepare(`SELECT p.*,a.name initiator_name,b.name target_name FROM tw_diplomatic_plays p LEFT JOIN countries a ON a.id=p.initiator_country_id LEFT JOIN countries b ON b.id=p.target_country_id ORDER BY CASE WHEN p.status='OPEN' THEN 0 ELSE 1 END,p.updated_at DESC LIMIT 100`).all();
+return J({success:true,plays:(rows.results||[]).map(x=>({...x,id:N(x.id),crisis_id:N(x.crisis_id),initiator_country_id:N(x.initiator_country_id),target_country_id:N(x.target_country_id),war_support:N(x.war_support),peace_support:N(x.peace_support),international_interest:N(x.international_interest),escalation:N(x.escalation),war_authorized:N(x.war_authorized)}))})
 }
 async function countries(r,e){
 const p=await player(r,e);
 if(!p)return J({success:false,error:"unauthorized"},401);
-const x=await DB(e).prepare(`SELECT id,name,code,flag FROM countries ORDER BY name`).all();
-return J({success:true,countries:x.results||[]});
+const rows=await DB(e).prepare("SELECT id,name,code,flag FROM countries ORDER BY name").all();
+return J({success:true,countries:rows.results||[]})
 }
 async function tick(r,e){
 const p=await player(r,e);
 if(!p)return J({success:false,error:"unauthorized"},401);
-const d=DB(e),now=Date.now(),x=await d.prepare(`SELECT * FROM tw_diplomatic_plays WHERE status IN ('ACTIVE','WAR_AUTHORIZED') AND deadline_at IS NOT NULL`).all();
-let changed=0;
-for(const pl of x.results||[]){
-if(new Date(pl.deadline_at).getTime()>now)continue;
-if(U(pl.status)==="WAR_AUTHORIZED")continue;
-if(N(pl.tension)>=70&&N(pl.war_support)>=60){
-await authorizeWar(e,N(pl.id));
-}else if(N(pl.peace_support)>=65||N(pl.tension)<=20){
-await resolvePlay(e,N(pl.id),"AGREEMENT");
+await schema(e);
+const d=DB(e),rows=await d.prepare("SELECT * FROM tw_diplomatic_plays WHERE status='OPEN' ORDER BY id ASC LIMIT 100").all();
+const changed=[];
+for(const pl of rows.results||[]){
+const rel=await relation(e,N(pl.initiator_country_id),N(pl.target_country_id));
+let tension=N(rel.tension);
+let esc=N(pl.escalation);
+let war=N(pl.war_support);
+let peace=N(pl.peace_support);
+if(tension>=40)esc=clamp(esc+1);
+if(tension>=55)war=clamp(war+1);
+if(tension<25)peace=clamp(peace+1);
+if(tension>=70)war=clamp(war+2);
+const expired=pl.deadline&&new Date(pl.deadline).getTime()<=Date.now();
+let status=pl.status,outcome=pl.outcome||"",authorized=N(pl.war_authorized);
+if(expired){
+if(war>=70&&esc>=50){
+status="WAR_AUTHORIZED";
+outcome="WAR";
+authorized=1;
+}else if(peace>=65){
+status="RESOLVED";
+outcome="AGREEMENT";
 }else{
-await d.prepare(`UPDATE tw_diplomatic_plays SET phase='FINAL_WARNING',tension=MIN(100,tension+5),war_support=MIN(100,war_support+5),deadline_at=?,updated_at=? WHERE id=?`).bind(new Date(Date.now()+86400000).toISOString(),NOW(),N(pl.id)).run();
-await dpEvent(e,N(pl.id),pl.crisis_id,N(pl.initiator_country_id),"FINAL_WARNING",{});
+status="FROZEN";
+outcome="FROZEN_CRISIS";
 }
-changed++;
 }
-return J({success:true,changed});
+await d.prepare("UPDATE tw_diplomatic_plays SET war_support=?,peace_support=?,escalation=?,status=?,outcome=?,war_authorized=?,updated_at=? WHERE id=?").bind(war,peace,esc,status,outcome,authorized,NOW(),N(pl.id)).run();
+if(status!=="OPEN")await dpEvent(e,N(pl.id),"TICK",N(p.country_id),"تغییر وضعیت دیپلماتیک",`بازی دیپلماتیک به وضعیت ${status} رسید.`);
+changed.push({id:N(pl.id),status,outcome,war_authorized:authorized});
+}
+return J({success:true,changed})
 }
 async function diplomacy(r,e){
-try{
+const url=new URL(r.url);
+const p=url.pathname.replace(/\/+$/,"");
+const method=U(r.method);
 await schema(e);
-const u=new URL(r.url),p=u.pathname,m=r.method.toUpperCase();
-if(p==="/api/diplomacy"||p==="/api/diplomacy/relations"){
-if(m==="GET")return relationList(r,e);
-if(m==="POST")return relationAction(r,e);
+if(p==="/api/diplomacy"&&method==="GET")return relationList(r,e);
+if(p==="/api/diplomacy"&&method==="POST")return relationAction(r,e);
+if(p==="/api/diplomacy/countries"&&method==="GET")return countries(r,e);
+if(p==="/api/diplomacy/plays"&&method==="GET")return listPlays(r,e);
+if(p==="/api/diplomacy/plays"&&method==="POST")return createPlay(r,e);
+let m=p.match(/^\/api\/diplomacy\/plays\/(\d+)$/);
+if(m&&method==="GET")return getPlay(r,e,N(m[1]));
+if(m&&method==="POST")return resolvePlay(r,e,N(m[1]));
+m=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/support$/);
+if(m&&method==="POST")return support(r,e,N(m[1]));
+m=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/demand$/);
+if(m&&method==="POST")return addDemand(r,e,N(m[1]));
+m=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/offer$/);
+if(m&&method==="POST")return offer(r,e,N(m[1]));
+m=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/offer\/(\d+)\/response$/);
+if(m&&method==="POST")return offerResponse(r,e,N(m[1]),N(m[2]));
+m=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/action$/);
+if(m&&method==="POST")return action(r,e,N(m[1]));
+m=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/mediate$/);
+if(m&&method==="POST")return mediate(r,e,N(m[1]));
+m=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/authorize-war$/);
+if(m&&method==="POST")return authorizeWar(r,e,N(m[1]));
+if(p==="/api/diplomacy/tick"&&method==="POST")return tick(r,e);
+return J({success:false,error:"not_found"},404)
 }
-if(p==="/api/diplomacy/countries"&&m==="GET")return countries(r,e);
-if(p==="/api/diplomacy/plays"){
-if(m==="GET")return listPlays(r,e);
-if(m==="POST")return createPlay(r,e);
-}
-let x=p.match(/^\/api\/diplomacy\/plays\/(\d+)$/);
-if(x&&m==="GET")return getOne(r,e,N(x[1]));
-x=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/support$/);
-if(x&&m==="POST")return support(r,e,N(x[1]));
-x=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/demand$/);
-if(x&&m==="POST")return addDemand(r,e,N(x[1]));
-x=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/offer$/);
-if(x&&m==="POST")return offer(r,e,N(x[1]));
-x=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/offer\/(\d+)\/response$/);
-if(x&&m==="POST")return offerResponse(r,e,N(x[1]),N(x[2]));
-x=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/action$/);
-if(x&&m==="POST")return action(r,e,N(x[1]));
-x=p.match(/^\/api\/diplomacy\/plays\/(\d+)\/mediate$/);
-if(x&&m==="POST")return mediate(r,e,N(x[1]));
-if(p==="/api/diplomacy/tick"&&m==="POST")return tick(r,e);
-return J({success:false,error:"diplomacy_route_not_found"},404);
-}catch(err){
-console.log("DIPLOMACY",err?.stack||err?.message||err);
-return J({success:false,error:err?.message||"diplomacy_error"},500);
-}
-}
-export{diplomacy};
+export{diplomacy,relation,relationView,calcStatus}
